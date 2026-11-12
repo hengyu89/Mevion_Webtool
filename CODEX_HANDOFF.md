@@ -4,7 +4,24 @@
 项目目录：`C:\Ddrive\Code\Mevion_Webtool`  
 当前版本：`v2.1.3`
 当前分支：`main`  
-当前状态：按用户要求将 2026/11/12 更新版本定为 v2.1.3。已增加通用 AA 故障证据、故障轴与位置快照提取，兼容 HALO 分列日期/时间，并增加 AA CV 失败提取，详见下节。Patient Counter 只显示具有明确治疗野剂量落盘证据的病人和射野；定位、复位、Setup、计划打开或只选野但未见出束的活动不显示。下方 8/31 的 v2.1.3–v2.1.6 仅保留为开发过程记录，当前版本及离线包以本页顶部 11/12 记录为准。当前修改尚未提交 Git；157/157 项自动测试通过。
+当前状态：按用户要求将 2026/11/12 更新版本定为 v2.1.3。已增加通用 AA 故障证据、故障轴与位置快照提取，兼容 HALO 分列日期/时间，增加 AA CV 失败提取，精简 RS Plate 展示并细分 AA Loaded 流程错误，详见下节。Patient Counter 只显示具有明确治疗野剂量落盘证据的病人和射野；定位、复位、Setup、计划打开或只选野但未见出束的活动不显示。下方 8/31 的 v2.1.3–v2.1.6 仅保留为开发过程记录，当前版本及离线包以本页顶部 11/12 记录为准。当前修改尚未提交 Git；162/162 项自动测试通过。
+
+## AA Loaded 细分与历史滚动条（2026-11-12）
+
+- 用户 CUCH 11/6 三份 Bomgar 日志共 23 个事件，第 2/4/5/6/7/8/9 项均有后续 ERROR-46040。之前第 4/7/8/9 的第四条 Timeout 被三行预览隐藏；现在这七项 Type 统一 AA Timeout，Notes 为 Motion not idle（2/5/6/8/9）或 Unexpected sync（4/7）。依据为 ACM_SW 的直接流程消息及 WORKFLOW ERROR 状态，未将 Unexpected sync 误称 Sync timeout。
+- 此前从 loaded 之前最后一条 IRQ 推断 B1/C2g/C1g 为唯一故障轴不可靠：每个流程事件实际有 9–16 条多轴 IRQ。现在直接位置偏差/Motor/Sync Timeout 证据仍优先；loaded 流程错误优先用 Motion Controller non-idle、Unexpected sync 或控制器错误状态，IRQ 序列留在展开详情，不据最后一条指认单轴，也不保留任意轴快照作为故障轴证据。Position mismatch / Motor timeout 的显式故障位图仍按原 17 轴规则处理。
+- loaded 类型按证据回退：明确超时 → AA Timeout；流程消息但无超时 → AA Workflow；只有控制器失败 → AA Controller；只有 IRQ → AA Interrupt（Notes 指出 IRQ 轴或轴数，不写故障）；仅 loaded → AA Not loaded / Details unavailable。原始终止行保留，事件等级与时间不变。Timeout 与终止仍仅在同文件、12 秒内关联，根因证据在终止前 2 秒内，前一 AA 终止作为边界。
+- loaded 预览优先直接流程消息、控制器 ERROR/INVALID 状态、ERROR-46040；无 Timeout 时保留原始终止行。展开保留多轴 IRQ、停止脉冲、联锁及原始 AA_SUBSYSTEM_LOADED。补充兼容 Autosync (...) treatment stopped 消息。
+- 历史更新使用深色细滚动条、内容右侧留间距，保留滚轮与拖动，防止滚动穿透。首页 CSS 缓存 20261112-1，Error Analyzer JS 缓存 20261112-5；版本仍为 v2.1.3。
+- 三份原始日志回放仍为 23 个事件，仅七项 loaded 改变；其他 16 个事件完整对象哈希一致。新增三个测试覆盖两类流程、连续多轴 IRQ、默认预览/展开、缺失证据及来源/时间/文件边界，162 项测试与 lint 通过；原始日志不进入仓库，重建 v2.1.3 离线包。
+- 浏览器导入三份原始日志确认 23 条、七个 AA Timeout 和两类 Notes，预览直接显示 ERROR-46040；展开核对停止脉冲、多轴 IRQ 与原始终止行，控制台无错误。历史列表实际滚动到 scrollTop 67.6（可视高 275、内容高 343），深色细滚动条正常。截图保存在工作区外 visualization 目录 history-thin-scrollbar.png、aa-timeout-classification.png；离线包 31 个文件哈希均与源文件一致、无原始日志。
+
+## RS Plate 故障摘要（2026-11-12）
+
+- 用户 S250i-0014 11/5 两份日志的第 16、17 项保留为两组：19:02:09.630–10.275 的 Plate 2–18 欠压（51 条），与 19:02:46.289–47.174 的 Plate 1–18 ELMO 软件异常（18 条）。两组之间相隔约 36 秒，并有 OFFLINE → ONLINE 上线记录及 No motor fault 消息，不能只凭接近就断言同一错误。未扩大原有 30 秒的相邻消息分组合并窗口。
+- Notes 改为故障类别 + 单个 Plate 编号或多个 Plate 数量。本例显示 RS undervoltage / 17 plates、RS ELMO exception / 18 plates；混合明确故障类别显示 RS plate faults。移除长编号列表与容易误解为事件次数的 × 消息数，原始消息数由展开按钮表示。
+- 默认最多三条预览按去除 Plate 编号后的不同消息文本选取，保留不同错误码、故障原因及寄存器值。51 条欠压预览包含 ERROR-47014、47003、47006；ELMO 预览可见 0xe9 与 0xef。展开保留全部原文，不丢 Plate 编号；高亮 Plate、直接故障说明和寄存器数值，不解释未知寄存器含义。
+- 两份原始日志回放仍为 23 个事件，仅两组 RS 的 Notes 改变；各组时间与原始消息完全保留，其他 21 个事件完整对象哈希一致。新增两项覆盖 51/18 条、多 Plate、寄存器预览、单 Plate 与缺失详情的测试；159 项测试与 lint 通过。JS 缓存 20261112-4，重建 v2.1.3 离线包。
 
 ## 首页更新内容（2026-11-12）
 

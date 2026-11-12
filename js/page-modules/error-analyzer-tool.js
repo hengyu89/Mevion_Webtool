@@ -44,16 +44,20 @@ const ERROR_ANALYZER_AA_AXIS_STATUS_RE = /^((?:A|B[12]|C[12][A-G]))\s*\(Node\s+\
 const ERROR_ANALYZER_AA_CV_FAILURE_RE = /^(?:Error with Calibration verification of|Failed CV of)\s+(A|B[12]|C[12][A-G])\s*\(Node\s+(\d+)\)/i;
 const ERROR_ANALYZER_AA_CV_MASK_RE = /^Some axes did not pass calibration verification\s*\(0\s*=\s*fail\):\s*([01](?:\|[01]{4}){4})\b/i;
 const ERROR_ANALYZER_AA_CV_CANDIDATE_RE = /calibration verification|Failed CV of|IL_AA_ERROR became unsatisfied/i;
+const ERROR_ANALYZER_AA_MOTION_NOT_IDLE_RE = /^Trying to start next treatment pulse from Motion Controller non-idle state:/i;
+const ERROR_ANALYZER_AA_UNEXPECTED_SYNC_RE = /^Sync signal received from XYZ when not expected\./i;
 const ERROR_ANALYZER_AA_DETAIL_RULES = [
   { id: "aaCvFailureEvidence", pattern: ERROR_ANALYZER_AA_CV_FAILURE_RE },
   { id: "aaCvMaskEvidence", pattern: ERROR_ANALYZER_AA_CV_MASK_RE },
   { id: "aaCvStartEvidence", pattern: /^Calibration verification routine started\b/i },
   { id: "aaCvResetEvidence", pattern: /^Reset: Calibration verification interrupted\b/i },
   { id: "aaErrorInterlockEvidence", pattern: /^IL_AA_ERROR became unsatisfied\./i },
+  { id: "aaMotionNotIdleEvidence", pattern: ERROR_ANALYZER_AA_MOTION_NOT_IDLE_RE },
+  { id: "aaUnexpectedSyncEvidence", pattern: ERROR_ANALYZER_AA_UNEXPECTED_SYNC_RE },
   { id: "aaMotorTimeoutEvidence", pattern: ERROR_ANALYZER_AA_MOTOR_TIMEOUT_RE },
   { id: "aaSyncTimeoutEvidence", pattern: /^Sync timeout has occurred\./i },
   { id: "aaControllerErrorEvidence", pattern: /^ACM Controller current state: .+new state: ERROR\/INVALID, error type: (?!OK\b).+/i },
-  { id: "aaStoppedEvidence", pattern: /^Treatment stopped at pulse \d+\/\d+ in \d+ msec\./i },
+  { id: "aaStoppedEvidence", pattern: /^(?:Autosync \(\d+ msec\) )?Treatment stopped at pulse \d+\/\d+ in \d+ msec\./i },
   { id: "aaLoadedEvidence", pattern: /^IL_ACM_CONTROLLER_LOADED became unsatisfied\./i },
   { id: "aaNoRfEvidence", pattern: /^No RF forward power detected for the last \d+ seconds during beam ON\b/i }
 ];
@@ -688,7 +692,8 @@ function parseErrorAnalyzerCsvText(text, sourceFile, result, alertMap) {
         headerIndexes?.timestamp !== 0 ||
         !ERROR_ANALYZER_RAW_DATA_RECORD_RE.test(rawRecord) ||
         ERROR_ANALYZER_RAW_CANDIDATE_RE.test(rawRecord) ||
-        ERROR_ANALYZER_AA_CV_CANDIDATE_RE.test(rawRecord),
+        ERROR_ANALYZER_AA_CV_CANDIDATE_RE.test(rawRecord) ||
+        /Trying to start next treatment pulse from Motion Controller non-idle state:|Sync signal received from XYZ when not expected\./i.test(rawRecord),
       onSkipped: (rawRecord) => {
         updateErrorAnalyzerTimeRange(result.timeRange, rawRecord.slice(0, rawRecord.indexOf(",")));
         logicalRowIndex += 1;
@@ -1115,13 +1120,17 @@ function mergeErrorAnalyzerAdaptiveApertureEvidence(alerts) {
 
     const maskEvidence = candidates.find(({ alert }) => [
       "aaPositionMismatchEvidence", "aaMotorTimeoutEvidence", "aaSyncTimeoutEvidence"
-    ].includes(alert.ruleId)) || candidates.find(({ alert }) => alert.ruleId === "aaInterruptEvidence") ||
+    ].includes(alert.ruleId)) || (isLoaded && (
+      candidates.find(({ alert }) => ["aaMotionNotIdleEvidence", "aaUnexpectedSyncEvidence"].includes(alert.ruleId)) ||
+      candidates.find(({ alert }) => alert.ruleId === "aaControllerErrorEvidence")
+    )) || candidates.find(({ alert }) => alert.ruleId === "aaInterruptEvidence") ||
       candidates.find(({ alert }) => alert.ruleId === "aaControllerErrorEvidence");
     // A termination/timeout alone does not establish a cause or a failed axis.
     if (!isPosition && !maskEvidence) return;
     const isMotor = maskEvidence?.alert.ruleId === "aaMotorTimeoutEvidence";
     const isSync = maskEvidence?.alert.ruleId === "aaSyncTimeoutEvidence";
     const isController = maskEvidence?.alert.ruleId === "aaControllerErrorEvidence";
+    const isWorkflow = ["aaMotionNotIdleEvidence", "aaUnexpectedSyncEvidence"].includes(maskEvidence?.alert.ruleId);
     const failureLabel = isMotor ? "Motor Timeout" : isPosition ||
       maskEvidence?.alert.ruleId === "aaPositionMismatchEvidence" ? "Pos Mismatch" : isTimeout ? "AA Timeout" : "AA Fault";
     const rootTime = parseErrorAnalyzerTimestampMs(maskEvidence?.alert.timestamp);
@@ -1135,14 +1144,24 @@ function mergeErrorAnalyzerAdaptiveApertureEvidence(alerts) {
         )
       )
       .filter(Boolean);
-    const syncContext = isSync || isController ? ["aaNoRfEvidence", "aaControllerErrorEvidence", "aaStoppedEvidence", "aaLoadedEvidence"]
+    const syncContext = isSync || isController || isWorkflow ? ["aaNoRfEvidence", "aaControllerErrorEvidence", "aaStoppedEvidence", "aaLoadedEvidence"]
       .map((id) => candidates.find(({ alert }) => alert.ruleId === id &&
         (id !== "aaNoRfEvidence" || isSync) &&
         (id === "aaNoRfEvidence"
           ? parseErrorAnalyzerTimestampMs(alert.timestamp) <= rootTime
           : parseErrorAnalyzerTimestampMs(alert.timestamp) >= rootTime)))
       .filter(Boolean) : [];
-    const evidence = [maskEvidence, ...axisEvidence, ...syncContext].filter(Boolean);
+    // IRQs emitted after a workflow error can involve many axes. Keep the sequence,
+    // rather than reporting the last IRQ as the single failed axis.
+    const irqContext = isLoaded && (isWorkflow || isController || maskEvidence?.alert.ruleId === "aaInterruptEvidence")
+      ? candidates.filter(({ alert }) => alert.ruleId === "aaInterruptEvidence" &&
+        (maskEvidence?.alert.ruleId === "aaInterruptEvidence" ||
+          parseErrorAnalyzerTimestampMs(alert.timestamp) >= rootTime)).reverse()
+      : [];
+    const evidence = Array.from(new Map(
+      [maskEvidence, ...axisEvidence, ...syncContext, ...irqContext].filter(Boolean)
+        .map((entry) => [entry.index, entry])
+    ).values());
     const messages = Array.from(
       new Set([
         ...evidence.flatMap(({ alert }) => alert.messages || [alert.message]),
@@ -1167,7 +1186,7 @@ function mergeErrorAnalyzerAdaptiveApertureEvidence(alerts) {
       subsystem: "",
       message: messages.join("\n"),
       messages,
-      note: isSync ? "AA Sync Timeout" : isController
+      note: isSync ? "AA Sync Timeout" : isWorkflow ? "AA Workflow error" : isController
         ? `AA ${maskEvidence.alert.message.match(/error type:\s*(.+)/i)?.[1] || "Controller Error"}` : failedAxes.length
         ? `${failedAxes.map(formatErrorAnalyzerAaAxis).join(" / ")} ${failureLabel}`
         : isMotor ? "AA Motor Timeout" : isTimeout ? "AA Timeout" : "AA Pos Mismatch",
@@ -1269,10 +1288,45 @@ function mergeErrorAnalyzerAdaptiveApertureAlerts(alerts) {
     };
   });
 
-  return merged.sort(
+  return merged.map(classifyErrorAnalyzerAaLoadedAlert).sort(
     (left, right) =>
       parseErrorAnalyzerTimestampMs(left.timestamp) - parseErrorAnalyzerTimestampMs(right.timestamp)
   );
+}
+
+function classifyErrorAnalyzerAaLoadedAlert(alert) {
+  if (!isErrorAnalyzerTermination(alert, "AA_SUBSYSTEM_LOADED")) return alert;
+  const messages = alert.messages || [alert.message];
+  const controller = messages.find((message) => /new state: ERROR\/INVALID, error type:/i.test(message));
+  const motionNotIdle = messages.some((message) => ERROR_ANALYZER_AA_MOTION_NOT_IDLE_RE.test(message));
+  const unexpectedSync = messages.some((message) => ERROR_ANALYZER_AA_UNEXPECTED_SYNC_RE.test(message));
+  const syncTimeout = messages.some((message) => /^Sync timeout has occurred\./i.test(message)) || /error type:\s*SYNC TIMEOUT\b/i.test(controller || "");
+  const motorTimeout = messages.some((message) => ERROR_ANALYZER_AA_MOTOR_TIMEOUT_RE.test(message));
+  const position = messages.some((message) => ERROR_ANALYZER_AA_POSITION_MISMATCH_RE.test(message));
+  const timeout = messages.some((message) => ERROR_ANALYZER_AA_TIMEOUT_RE.test(message));
+  let label = "AA Not loaded";
+  let note = "Details unavailable";
+  if (motionNotIdle || unexpectedSync) {
+    label = timeout ? "AA Timeout" : "AA Workflow";
+    note = motionNotIdle ? "Motion not idle" : "Unexpected sync";
+  } else if (syncTimeout || motorTimeout) {
+    label = "AA Timeout";
+    note = syncTimeout ? "AA Sync Timeout" : alert.note;
+  } else if (position) {
+    label = "AA Pos Mismatch";
+    note = alert.note;
+  } else if (controller) {
+    label = timeout ? "AA Timeout" : "AA Controller";
+    note = `AA ${controller.match(/error type:\s*(.+)/i)?.[1] || "Controller error"}`;
+  } else {
+    const axes = Array.from(new Set(messages.flatMap((message) => getErrorAnalyzerAaAxes(message))));
+    const hasIrq = messages.some((message) => ERROR_ANALYZER_AA_INTERRUPT_RE.test(message));
+    label = timeout ? "AA Timeout" : hasIrq ? "AA Interrupt" : label;
+    note = hasIrq ? axes.length === 1 ? `${formatErrorAnalyzerAaAxis(axes[0])} IRQ`
+      : `IRQ: ${axes.length} axes` : timeout ? "AA Timeout" : note;
+  }
+  return { ...alert, ruleLabel: label, typeLabels: [label], note,
+    incidentKind: "adaptiveApertureLoaded" };
 }
 
 function mergeErrorAnalyzerKukaCommsAlerts(alerts) {
@@ -1404,6 +1458,29 @@ function isErrorAnalyzerPlateFault(alert) {
   );
 }
 
+function getErrorAnalyzerPlateFaultSummary(messages) {
+  const plates = new Set(messages.map((message) => String(message).match(/\bPlate\s+(\d+)\b/i)?.[1]).filter(Boolean));
+  const kinds = new Set();
+  messages.forEach((message) => {
+    if (/\bundervoltage\b/i.test(message)) kinds.add("undervoltage");
+    if (/\bmain feedback error\b/i.test(message)) kinds.add("feedback fault");
+    if (/\bELMO SW exception\b/i.test(message)) kinds.add("ELMO exception");
+  });
+  const main = kinds.size > 1 ? "RS plate faults" : `RS ${Array.from(kinds)[0] || "motor fault"}`;
+  const axis = plates.size === 1 ? `Plate ${Array.from(plates)[0]}` : plates.size ? `${plates.size} plates` : "";
+  return { main, axis };
+}
+
+function getErrorAnalyzerPlateFaultPreview(messages) {
+  // Keep distinct fault text/registers visible, instead of three copies for different plates.
+  const representatives = new Map();
+  messages.forEach((message) => {
+    const signature = String(message).replace(/\bplate\s+\d+\b/gi, "plate").toLowerCase();
+    if (!representatives.has(signature)) representatives.set(signature, message);
+  });
+  return Array.from(representatives.values()).slice(0, 3);
+}
+
 function combineErrorAnalyzerPlateFaultBurst(group) {
   const first = group[0];
   const last = group[group.length - 1];
@@ -1416,15 +1493,7 @@ function combineErrorAnalyzerPlateFaultBurst(group) {
         .map((code) => `ERROR-${code}`)
     )
   ).sort((left, right) => left.localeCompare(right, undefined, { numeric: true }));
-  const plates = Array.from(
-    new Set(messages.map((message) => String(message).match(/\bPlate\s+(\d+)\b/i)?.[1]).filter(Boolean))
-  ).sort((left, right) => Number(left) - Number(right));
-  const plateSummary =
-    plates.length === 1
-      ? `Plate ${plates[0]}`
-      : plates.length > 1
-        ? plates.map((plate) => `Plate ${plate}`).join(" / ")
-        : "";
+  const { main, axis } = getErrorAnalyzerPlateFaultSummary(messages);
 
   return {
     ...first,
@@ -1433,7 +1502,7 @@ function combineErrorAnalyzerPlateFaultBurst(group) {
     message: messages.join("\n"),
     messages,
     endTimestamp: last.timestamp,
-    note: `RS plate fault${plateSummary ? ` - ${plateSummary}` : ""} × ${messages.length}`,
+    note: `${main}${axis ? ` - ${axis}` : ""}`,
     incidentKind: "plateFaultBurst",
     relatedRows: group.reduce((total, alert) => total + Number(alert.relatedRows || 1), 0)
   };
@@ -2372,6 +2441,9 @@ function renderErrorAnalyzerNote(alert) {
 }
 
 function getErrorAnalyzerNoteDisplayParts(alert) {
+  if (isErrorAnalyzerPlateFault(alert)) {
+    return getErrorAnalyzerPlateFaultSummary(alert.messages || [alert.message]);
+  }
   const summary = getErrorAnalyzerNoteSummary(alert);
   const axes = getErrorAnalyzerDosAxes(alert);
   if (!axes.length) return { main: summary, axis: "" };
@@ -2389,6 +2461,10 @@ function getErrorAnalyzerNoteSummary(alert) {
 }
 
 function getErrorAnalyzerBaseNoteSummary(alert) {
+  if (isErrorAnalyzerPlateFault(alert)) {
+    const { main, axis } = getErrorAnalyzerPlateFaultSummary(alert.messages || [alert.message]);
+    return `${main}${axis ? ` - ${axis}` : ""}`;
+  }
   if (alert.incidentKind === "serviceBeamKeyRun" || alert.incidentKind === "smCoolingRun") {
     return String(alert.note || "");
   }
@@ -2480,8 +2556,18 @@ function renderErrorAnalyzerMessages(alert) {
   if (messages.length <= 3) return messages.map((message) => renderLine(message)).join("");
 
   const syncPreview = messages.filter((message) => /^Sync timeout has occurred\.|^ACM Controller current state:|^Logging Abnormal Termination Condition:/.test(message));
-  const visibleMessages = syncPreview.length === 3 && /Sync timeout has occurred\./.test(alert.message)
-    ? syncPreview : messages.slice(0, 3);
+  const loadedPreview = alert.incidentKind === "adaptiveApertureLoaded" ? [
+    messages.find((message) => ERROR_ANALYZER_AA_MOTION_NOT_IDLE_RE.test(message) || ERROR_ANALYZER_AA_UNEXPECTED_SYNC_RE.test(message) ||
+      /^Sync timeout has occurred\./i.test(message) || ERROR_ANALYZER_AA_MOTOR_TIMEOUT_RE.test(message) || ERROR_ANALYZER_AA_POSITION_MISMATCH_RE.test(message)),
+    messages.find((message) => /new state: ERROR\/INVALID, error type:/i.test(message)),
+    messages.find((message) => ERROR_ANALYZER_AA_TIMEOUT_RE.test(message)) ||
+      messages.find((message) => /^Logging Abnormal Termination Condition:/.test(message))
+  ].filter(Boolean) : [];
+  const visibleMessages = isErrorAnalyzerPlateFault(alert)
+    ? getErrorAnalyzerPlateFaultPreview(messages)
+    : loadedPreview.length >= 2 ? loadedPreview
+    : syncPreview.length === 3 && /Sync timeout has occurred\./.test(alert.message)
+      ? syncPreview : messages.slice(0, 3);
   const hiddenMessages = messages.filter((message) => !visibleMessages.includes(message));
   const firstMessage = `
     <div class="error-analyzer-message-line error-analyzer-message-line-with-toggle">
@@ -2519,6 +2605,12 @@ function highlightErrorAnalyzerMessage(message, alert) {
     return highlighted;
   }
   if (alert.ruleId === "vacuum") return highlightErrorAnalyzerVacuumMessage(html);
+  if (ERROR_ANALYZER_RS_PLATE_FAULT_RE.test(message)) {
+    return html
+      .replace(/\b(Plate\s+\d+)\b/gi, '<span class="error-analyzer-evidence-label">$1</span>')
+      .replace(/\b(undervoltage|main feedback error|ELMO SW exception)\b/gi, '<span class="error-analyzer-evidence-label">$1</span>')
+      .replace(/(register=)(0x[0-9a-f]+)/gi, '$1<span class="error-analyzer-evidence-label">$2</span>');
+  }
   if (ERROR_ANALYZER_DTIME_DETAIL_RE.test(message)) return highlightErrorAnalyzerDTimeMessage(html);
   if (ERROR_ANALYZER_AA_POSITION_MISMATCH_RE.test(message) || ERROR_ANALYZER_AA_MOTOR_TIMEOUT_RE.test(message)) {
     return highlightErrorAnalyzerAaPositionMismatchMessage(html);
@@ -2526,8 +2618,13 @@ function highlightErrorAnalyzerMessage(message, alert) {
   if (ERROR_ANALYZER_AA_AXIS_STATUS_RE.test(message)) {
     return highlightErrorAnalyzerAaAxisStatusMessage(html);
   }
+  if (ERROR_ANALYZER_AA_INTERRUPT_RE.test(message)) {
+    return html.replace(/(IRQ Status bits:\s*)([01](?:\|[01]{4}){4})/i,
+      '$1<span class="error-analyzer-evidence-label">$2</span>');
+  }
   if (ERROR_ANALYZER_AA_DETAIL_RULES.some(({ pattern }) => pattern.test(message))) {
     return html
+      .replace(/(Motion Controller non-idle state:\s*\d+|Sync signal received from XYZ when not expected\.|WORKFLOW ERROR)/gi, '<span class="error-analyzer-evidence-label">$1</span>')
       .replace(/\b(Sync timeout|SYNC TIMEOUT|ERROR\/INVALID)\b/g, '<span class="error-analyzer-evidence-label">$1</span>')
       .replace(/(stopped at pulse )(\d+\/\d+)/i, '$1<span class="error-analyzer-evidence-label">$2</span>');
   }

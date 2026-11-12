@@ -67,7 +67,7 @@ test("AA sync timeout preserves the causal sequence and nearby RF context withou
   const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("sync.csv", csv)]);
   assert.equal(result.alerts.length, 1);
   assert.equal(result.alerts[0].note, "AA Sync Timeout");
-  assert.equal(result.alerts[0].ruleLabel, "AA_SUBSYSTEM_LOADED");
+  assert.equal(result.alerts[0].ruleLabel, "AA Timeout");
   assert.deepEqual(Array.from(result.alerts[0].messages), [messages[1], messages[0], ...messages.slice(2)]);
   const html = context.errorAnalyzerTestApi.renderErrorAnalyzerMessages(result.alerts[0]);
   const [preview, extra] = html.split('<div class="error-analyzer-message-extra" hidden>');
@@ -83,6 +83,8 @@ test("AA loaded termination without sync evidence retains its original meaning",
   ]))]);
   assert.equal(result.alerts.length, 1);
   assert.notEqual(result.alerts[0].note, "AA Sync Timeout");
+  assert.equal(result.alerts[0].ruleLabel, "AA Not loaded");
+  assert.equal(result.alerts[0].note, "Details unavailable");
   assert.deepEqual(Array.from(result.alerts[0].messages), [aaLoadedStop]);
 });
 
@@ -151,7 +153,7 @@ test("AA subsystem loaded uses the actual motor or controller failure, not a fix
       ["48.000", root], ...axisRows, ["48.410", aaLoadedStop, "MCC"]
     ]))]);
     assert.equal(result.alerts[0].note, note);
-    assert.equal(result.alerts[0].ruleLabel, "AA_SUBSYSTEM_LOADED");
+    assert.equal(result.alerts[0].ruleLabel, root === aaMotor ? "AA Timeout" : "AA Controller");
     assert.equal(result.alerts[0].messages[0], root);
     assert.equal(result.alerts[0].messages.at(-1), aaLoadedStop);
   }
@@ -164,8 +166,83 @@ test("AA timeout after loaded termination joins the same incident and retains sy
   ]))]);
   assert.equal(result.alerts.length, 1);
   assert.equal(result.alerts[0].note, "AA Sync Timeout");
-  assert.equal(result.alerts[0].ruleLabel, "AA_SUBSYSTEM_LOADED");
+  assert.equal(result.alerts[0].ruleLabel, "AA Timeout");
   assert.equal(result.alerts[0].messages.length, 3);
+});
+
+const aaNotIdle = "Trying to start next treatment pulse from Motion Controller non-idle state:3. Waiting for axes to stop: 1|1111|1111|1111|1111. Still moving: 1|1111|0111|1111|1111";
+const aaUnexpectedSync = "Sync signal received from XYZ when not expected.";
+const aaWorkflow = "ACM Controller current state: BEAM ON, new state: ERROR/INVALID, error type: WORKFLOW ERROR";
+const aaIrqB1 = "ACM interrupt received in error state. IRQ Status bits: 0|0000|0000|0000|0010";
+const aaIrqC2g = "ACM interrupt received in error state. IRQ Status bits: 1|0000|0000|0000|0000";
+const aaGenericTimeout = "ERROR-46040: Adaptive Aperture timeout error on pulse 9 [Interrupt]";
+
+test("AA loaded workflows classify as timeout with direct subtypes and do not mistake the last IRQ for the failed axis", async () => {
+  for (const [root, note] of [[aaNotIdle, "Motion not idle"], [aaUnexpectedSync, "Unexpected sync"]]) {
+    const stopped = "Autosync (0 msec) treatment stopped at pulse 73/1275 in 2395 msec. test";
+    const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("workflow.csv", aaCsv([
+      ["47.000", root], ["47.003", aaWorkflow], ["47.005", stopped],
+      ["47.010", aaIrqC2g], ["47.020", aaIrqB1], ["47.100", aaC2g],
+      ["47.710", aaLoadedStop, "MCC"], ["57.000", aaGenericTimeout, "XYZ_SW"]
+    ]))]);
+    assert.equal(result.alerts.length, 1);
+    const alert = result.alerts[0];
+    assert.equal(alert.ruleLabel, "AA Timeout");
+    assert.equal(alert.note, note);
+    assert.equal(alert.level, "critical");
+    assert.equal(alert.timestamp, "2026-05-14 12:31:47.710");
+    for (const message of [root, aaWorkflow, stopped, aaIrqC2g, aaIrqB1, aaLoadedStop, aaGenericTimeout]) {
+      assert.ok(alert.messages.includes(message), message);
+    }
+    assert.ok(!alert.messages.includes(aaC2g)); // No arbitrary last-IRQ axis snapshot.
+    const [preview, extra] = context.errorAnalyzerTestApi.renderErrorAnalyzerMessages(alert)
+      .split('<div class="error-analyzer-message-extra" hidden>');
+    assert.match(preview, root === aaNotIdle ? /Motion Controller non-idle/ : /Sync signal received/);
+    assert.match(preview, /WORKFLOW ERROR/);
+    assert.match(preview, /ERROR-46040/);
+    assert.doesNotMatch(preview, /IRQ Status/);
+    assert.match(extra, /IRQ Status/);
+    assert.match(extra, /AA_SUBSYSTEM_LOADED/);
+    assert.match(extra, /stopped at pulse 73\/1275/);
+  }
+});
+
+test("AA workflow and IRQ classifications do not invent timeout or a single failed axis", async () => {
+  for (const [events, label, note] of [
+    [[["47.000", aaNotIdle], ["47.003", aaWorkflow]], "AA Workflow", "Motion not idle"],
+    [[["47.000", aaIrqC2g], ["47.010", aaIrqB1], ["47.020", aaWorkflow]], "AA Controller", "AA WORKFLOW ERROR"],
+    [[["47.000", aaIrqC2g], ["47.010", aaIrqB1]], "AA Interrupt", "IRQ: 2 axes"],
+    [[["47.000", aaIrqB1]], "AA Interrupt", "B1 IRQ"]
+  ]) {
+    const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("partial-loaded.csv", aaCsv([
+      ...events, ["47.710", aaLoadedStop, "MCC"]
+    ]))]);
+    assert.equal(result.alerts.length, 1);
+    assert.equal(result.alerts[0].ruleLabel, label);
+    assert.equal(result.alerts[0].note, note);
+    assert.doesNotMatch(result.alerts[0].note, /AA Fault|Pos Mismatch|Timeout/);
+  }
+});
+
+test("AA loaded workflow classification respects evidence source, file, and time boundaries", async () => {
+  for (const [events, files] of [
+    [[["44.000", aaNotIdle]], []],
+    [[["47.000", aaNotIdle, "XYZ_SW"]], []],
+    [[], [mockFile("other.csv", aaCsv([["47.000", aaNotIdle]]))]]
+  ]) {
+    const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([
+      mockFile("loaded.csv", aaCsv([...events, ["47.710", aaLoadedStop, "MCC"]])), ...files
+    ]);
+    assert.equal(result.alerts.length, 1);
+    assert.equal(result.alerts[0].ruleLabel, "AA Not loaded");
+    assert.deepEqual(Array.from(result.alerts[0].messages), [aaLoadedStop]);
+  }
+  const late = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("late.csv", aaCsv([
+    ["40.000", aaNotIdle], ["40.710", aaLoadedStop, "MCC"], ["54.000", aaGenericTimeout, "XYZ_SW"]
+  ]))]);
+  assert.equal(late.alerts.length, 2);
+  assert.equal(late.alerts[0].ruleLabel, "AA Workflow");
+  assert.equal(late.alerts[1].ruleLabel, "sAAErr");
 });
 
 test("AA zero moving-axis mask does not borrow axes from move sequence or snapshots", async () => {
@@ -1394,7 +1471,7 @@ test("groups dense range-shifter plate fault bursts and deduplicates their codes
     "ERROR-47014"
   ]);
   assert.equal(result.alerts[0].messages.length, 5);
-  assert.equal(result.alerts[0].note, "RS plate fault - Plate 1 / Plate 2 × 5");
+  assert.equal(result.alerts[0].note, "RS plate faults - 2 plates");
   assert.equal(result.alerts[0].relatedRows, 5);
 });
 
@@ -1416,9 +1493,58 @@ test("groups one delayed RS plate fault chain but keeps a later fault separate",
   assert.equal(result.alerts[0].incidentKind, "plateFaultBurst");
   assert.equal(result.alerts[0].timestamp, "2026-06-27 14:10:50.590");
   assert.equal(result.alerts[0].endTimestamp, "2026-06-27 14:11:16.690");
-  assert.equal(result.alerts[0].note, "RS plate fault - Plate 14 × 5");
+  assert.equal(result.alerts[0].note, "RS plate faults - Plate 14");
   assert.equal(result.alerts[0].messages.length, 5);
   assert.equal(result.alerts[1].ruleLabel, "ERROR-47012");
+});
+
+test("RS multi-plate undervoltage and later ELMO bursts stay separate with compact notes and complete evidence", async () => {
+  const faults = [];
+  for (let plate = 2; plate <= 18; plate += 1) {
+    faults.push(`ERROR-47014: Plate ${plate} Motor fault: undervoltage: check 100 Volt DC power supply`);
+  }
+  for (let plate = 2; plate <= 18; plate += 1) {
+    faults.push(`ERROR-47003: Range shifter plate ${plate} motor fault`, `ERROR-47006: Range shifter plate ${plate} drive undervoltage`);
+  }
+  const exceptions = Array.from({ length: 18 }, (_, index) =>
+    `ERROR-47012: ELMO SW exception for plate ${index + 1}: register=${index % 2 ? "0xe9" : "0xef"}`
+  );
+  const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("rs.csv", aaCsv([
+    ...faults.map((message, index) => [`19.${String(index).padStart(3, "0")}`, message, "MCC"]),
+    ...exceptions.map((message, index) => [`56.${String(index).padStart(3, "0")}`, message, "MCC"])
+  ]))]);
+  assert.equal(result.alerts.length, 2);
+  const [undervoltage, elmo] = result.alerts;
+  assert.equal(undervoltage.note, "RS undervoltage - 17 plates");
+  assert.equal(elmo.note, "RS ELMO exception - 18 plates");
+  assert.deepEqual(Array.from(undervoltage.messages), faults);
+  assert.deepEqual(Array.from(elmo.messages), exceptions);
+  const note = context.errorAnalyzerTestApi.renderErrorAnalyzerNote(undervoltage);
+  assert.match(note, /note-main">RS undervoltage/);
+  assert.match(note, /note-axis">17 plates/);
+  assert.doesNotMatch(note, /Plate 2 \/ Plate 3|× 51/);
+  const api = context.errorAnalyzerTestApi;
+  const [preview, extra] = api.renderErrorAnalyzerMessages(undervoltage).split('<div class="error-analyzer-message-extra" hidden>');
+  for (const code of ["47014", "47003", "47006"]) assert.match(preview, new RegExp(`ERROR-${code}`));
+  assert.match(preview, /展开 51 条/);
+  assert.match(extra, /Plate 18/);
+  const [elmoPreview, elmoExtra] = api.renderErrorAnalyzerMessages(elmo).split('<div class="error-analyzer-message-extra" hidden>');
+  for (const register of ["0xe9", "0xef"]) assert.match(elmoPreview, new RegExp(`evidence-label">${register}`));
+  assert.match(elmoExtra, /plate 18/);
+});
+
+test("RS single-plate notes keep the plate number and use only explicit fault descriptions", async () => {
+  for (const [message, main, axis] of [
+    ["ERROR-47014: Plate 14 Motor fault: main feedback error: check resolver wiring;", "RS feedback fault", "Plate 14"],
+    ["ERROR-47012: ELMO SW exception for plate 7: register=0xa8", "RS ELMO exception", "Plate 7"],
+    ["ERROR-47014: Motor fault details unavailable", "RS motor fault", ""]
+  ]) {
+    const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("single-rs.csv", aaCsv([["19.000", message, "MCC"]]))]);
+    const html = context.errorAnalyzerTestApi.renderErrorAnalyzerNote(result.alerts[0]);
+    assert.ok(html.includes(main));
+    if (axis) assert.ok(html.includes(axis));
+    else assert.doesNotMatch(html, /note-axis|undervoltage|Plate \d/);
+  }
 });
 
 test("groups a continuous TIC pressure run and preserves its time range", async () => {

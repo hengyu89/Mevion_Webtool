@@ -150,7 +150,30 @@
 
 .update-history-list {
   max-height: 275px;
+  padding-right: 8px;
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #777 #2f2f2f;
+  color-scheme: dark;
+}
+
+.update-history-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.update-history-list::-webkit-scrollbar-track {
+  background: #2f2f2f;
+}
+
+.update-history-list::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: #777;
+}
+
+.update-history-list::-webkit-scrollbar-button {
+  display: none;
 }
 
 .update-history-entry {
