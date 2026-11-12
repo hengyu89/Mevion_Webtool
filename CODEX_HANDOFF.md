@@ -1,10 +1,39 @@
 # Mevion Webtool 交接说明
 
-更新日期：2026-09-02
+更新日期：2026-11-12
 项目目录：`C:\Ddrive\Code\Mevion_Webtool`  
 当前版本：`v2.1.2`
 当前分支：`main`  
-当前状态：按用户要求将全部修改统一归入 v2.1.2。Patient Counter 只显示具有明确治疗野剂量落盘证据的病人和射野；定位、复位、Setup、计划打开或只选野但未见出束的活动不显示。下方 v2.1.3–v2.1.6 仅保留为开发过程记录，不作为当前发布版本。修改尚未提交 Git；127/127 项自动测试通过。
+当前状态：版本保持 v2.1.2。已增加通用 AA 故障证据、故障轴与位置快照提取，兼容 HALO 分列日期/时间，并增加 AA CV 失败提取，详见下节。Patient Counter 只显示具有明确治疗野剂量落盘证据的病人和射野；定位、复位、Setup、计划打开或只选野但未见出束的活动不显示。下方 v2.1.3–v2.1.6 仅保留为开发过程记录，不作为当前发布版本。当前修改尚未提交 Git；157/157 项自动测试通过。
+
+## AA Calibration Verification 失败（2026-11-12）
+
+- 新增 AA CV Fail（Warning）事件。识别 ACM_SW 的 Error with Calibration verification of / Failed CV of 轴详情、Some axes did not pass calibration verification 汇总及 CALIBRATION VERIFICATION FAILED 控制器状态。正常 Passed CV、completed、Reset interrupted、TC_SERVICE 的 CV Pass: 0 均不独立作为失败。
+- CV 汇总位图明确为 0 = fail，与 Position mismatch / Motor timeout 的 1 = fault 相反；17 轴顺序仍为从右到左 A、B1、B2、C1a–C1g、C2a–C2g。允许多轴，缺失位图时使用直接失败轴名；仅有控制器失败时不猜轴。
+- 默认展示失败轴/Node、Expected index position 或 Expected HS、Measured 或 Actual、汇总掩码及控制器错误状态。Notes 增加 Δ = 实测−期望（ct）；仅在原文有对应期望/实测时计算，不补造值。原文明示 CV tol. 才保留，不能拿其他叶片的 600 ct 当成 B2 的容差。completed 只代表流程结束，不推断恢复或通过。
+- 同文件、首条失败后 30 秒内按一次流程收集；start/reset、新的同轴详情、结束后的新详情、重复汇总/控制器错误构成新事件边界。MCC 的 IL_AA_ERROR 仅在相邻 3 秒内作为展开上下文，单独出现不报 AA CV。跨文件或缺失证据时不强行拼接。
+- 用户 CUCH 10/29 两份日志回放：原 14 条事件完整对象哈希全部不变，新增 4 次 B2（Node 3）CV 失败，TC 时间 10:22:27.169 / 10:33:55.453 / 10:36:13.771 / 15:23:37.468。期望均为 30130 ct，实测为 30175 / 30177 / 30183 / 30185 ct，偏差 +45 / +47 / +53 / +55 ct；汇总 1|1111|1111|1111|1011 与 B2 一致。日志未给出该 B2 检查容差，不推断机械根因或调整方式。原始日志不进入仓库。
+- 新增 8 项测试：成功/复位不误报、详情/掩码/控制器单独缺失、多轴及显式容差、全部 17 个 CV 零位、重复尝试、文件/时间/来源边界、HALO 分列等价；157 项测试及 lint 通过。JS 缓存更新为 20261112-3，离线包保持 v2.1.2。
+- 浏览器实际导入两份 E 盘原始日志，识别 18 个事件（Warning 11、Service 7），按 Type 分组可见 4 次 B2 CV Fail 及各自偏差；首条展开显示 IL_AA_ERROR 上下文，控制台无错误。截图位于工作区外 visualization 目录 aa-cv-result.png。
+
+## HALO 日期/时间分列兼容（2026-11-12）
+
+- 用户提供 CUCH 11/6 两份 Bomgar rollover 与全天 HALO CSV。HALO 表头为 TC Date、TC Timestamp、…、MCC Date、MCC Timestamp；其中 TC Timestamp 只有时分秒。先前仅兼容 TC Timestamp / TC Datetime 单列完整时间，导致时间范围为空、AA 证据与 Timeout 无法关联。
+- Error Analyzer 读取每条记录时统一拼接 TC Date + TC Timestamp，同时保留已有完整时间格式；不使用 MCC 日期或文件名补日期。缺失 TC Date 的纯时间输入明确报错，避免再次产生无法关联的结果。
+- 真实 HALO 464925 条逻辑记录，范围 2026-11-06 00:00:00.440–23:59:59.821；修复前 83 条未正确关联的显示项合并为 28 个事件，含 18 个 AA 事件。与独立转换为完整 TC Datetime 后的等价输入完整结果一致；两份 Bomgar 的 5 个事件完整对象哈希均与修复前一致，4 个重叠 AA 事件的时间、轴名与消息也与 HALO 一致。原始日志不进入仓库。
+- 新增 4 项测试：分列/完整时间等价、跨午夜和无序记录、重排列与跨日期相同时钟值、完整时间不重复拼接、缺少 TC Date 不借用 MCC Date。149 项测试与 lint 通过。
+- 浏览器验证时 E 盘已不可访问，原文件导入返回文件找不到；该情况与先前的日期解析错误不同。改用同表头的合成 AA 样本核对完整日期、C1g 故障位/轴快照及 ERROR-46040 合并展示，已通过；截图保存在工作区外的 visualization 目录。真实文件的脚本回放在 E 盘失联前已完成。
+- 此次时间格式兼容仅修改 Error Analyzer；其余工具仍使用原有时间解析器。JS 缓存更新为 20261112-2，重建 v2.1.2 离线包。
+
+## AA 证据提取优化（2026-11-12，保持 v2.1.2）
+
+- 用户要求采用通用日志规则，不能硬编码日期、轴名或只修复三个样例。故障掩码按从右到左 A、B1、B2、C1a–C1g、C2a–C2g 解码；多个置位轴分别提取对应 Node 的位置快照。move seq 和 overshoot seq 不作为故障轴依据。
+- 兼容 Position mismatch 的 err./curr. 和 Motor timeout 的 target/actual 两种轴快照。AA_POSITION_MISMATCH、AA_SUBSYSTEM_LOADED 均关联附近实际故障；无最终终止行时，ERROR-46040 也能关联故障掩码及轴快照。loaded 本身不代表 Sync timeout，只有找到该直接消息才如此命名；其他 ACM ERROR/INVALID 状态保留实际 error type。
+- 终止行向前 2 秒、独立 ERROR-46040 向前 12 秒，同文件关联；前一 AA 终止构成边界，旧轴快照、其他来源及已消费证据不串用。不保证缺失日志或跨 rollover 分隔的证据能补齐。
+- Sync timeout 默认展示直接超时、ACM 错误状态和最终终止三行；停止脉冲、loaded 联锁状态及此前 RF 消息展开查看。RF 行明确标为上下文，不把时间先后当作硬件根因证明。没有故障掩码时不猜轴。
+- 三份用户提供的 5 月日志回放：5/12 B1 Pos Mismatch 全字段保持不变；5/14 12:31:48.507 补出 C2g Motor Timeout（target -300、actual -874）；5/18 12:31:15.410 补出 AA Sync Timeout（直接超时 12:31:14.846、停止脉冲 1/2720）。各文件事件数仍为 6/11/2，仅后两条目标事件改变，其余事件完整对象哈希一致。原始日志未复制入仓库。
+- 新增 13 项回归测试，包含全部 17 个轴、多个轴置位、零掩码、独立 Timeout、不同故障的 loaded、相邻事件及来源/时间/文件边界；145 项测试与 lint 通过。浏览器三份真实日志合并显示 19 条事件，已核对三条 AA 结果及展开消息，无控制台错误。
+- 更新 Error Analyzer JS/CSS 缓存版本，长 Type 标签允许换行，避免 AA_SUBSYSTEM_LOADED 覆盖 Notes；重建 v2.1.2 离线包。无 Git 提交或线上发布。
 
 ## 基础维护 v2.1.2（2026-08-31）
 

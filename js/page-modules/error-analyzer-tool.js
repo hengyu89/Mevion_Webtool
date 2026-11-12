@@ -39,7 +39,24 @@ const ERROR_ANALYZER_AA_TIMEOUT_RE = /ERROR-46040\b.*?\bAdaptive Aperture timeou
 const ERROR_ANALYZER_AA_POSITION_MISMATCH_RE = /\bPosition mismatch error:\s*([01](?:\|[01]{4}){4})\b/i;
 const ERROR_ANALYZER_AA_INTERRUPT_RE =
   /\bACM interrupt received in error state\..*?\bbits:\s*([01](?:\|[01]{4}){4})\b/i;
-const ERROR_ANALYZER_AA_AXIS_STATUS_RE = /^((?:A|B[12]|C[12][A-G]))\s*\(Node\s+\d+\).*?\berr\.\s*:/i;
+const ERROR_ANALYZER_AA_MOTOR_TIMEOUT_RE = /^Motor timeout has occurred\. The following axes are still moving:\s*([01](?:\|[01]{4}){4})\b/i;
+const ERROR_ANALYZER_AA_AXIS_STATUS_RE = /^((?:A|B[12]|C[12][A-G]))\s*\(Node\s+\d+\).*?\b(?:err\.|actual)\s*:/i;
+const ERROR_ANALYZER_AA_CV_FAILURE_RE = /^(?:Error with Calibration verification of|Failed CV of)\s+(A|B[12]|C[12][A-G])\s*\(Node\s+(\d+)\)/i;
+const ERROR_ANALYZER_AA_CV_MASK_RE = /^Some axes did not pass calibration verification\s*\(0\s*=\s*fail\):\s*([01](?:\|[01]{4}){4})\b/i;
+const ERROR_ANALYZER_AA_CV_CANDIDATE_RE = /calibration verification|Failed CV of|IL_AA_ERROR became unsatisfied/i;
+const ERROR_ANALYZER_AA_DETAIL_RULES = [
+  { id: "aaCvFailureEvidence", pattern: ERROR_ANALYZER_AA_CV_FAILURE_RE },
+  { id: "aaCvMaskEvidence", pattern: ERROR_ANALYZER_AA_CV_MASK_RE },
+  { id: "aaCvStartEvidence", pattern: /^Calibration verification routine started\b/i },
+  { id: "aaCvResetEvidence", pattern: /^Reset: Calibration verification interrupted\b/i },
+  { id: "aaErrorInterlockEvidence", pattern: /^IL_AA_ERROR became unsatisfied\./i },
+  { id: "aaMotorTimeoutEvidence", pattern: ERROR_ANALYZER_AA_MOTOR_TIMEOUT_RE },
+  { id: "aaSyncTimeoutEvidence", pattern: /^Sync timeout has occurred\./i },
+  { id: "aaControllerErrorEvidence", pattern: /^ACM Controller current state: .+new state: ERROR\/INVALID, error type: (?!OK\b).+/i },
+  { id: "aaStoppedEvidence", pattern: /^Treatment stopped at pulse \d+\/\d+ in \d+ msec\./i },
+  { id: "aaLoadedEvidence", pattern: /^IL_ACM_CONTROLLER_LOADED became unsatisfied\./i },
+  { id: "aaNoRfEvidence", pattern: /^No RF forward power detected for the last \d+ seconds during beam ON\b/i }
+];
 const ERROR_ANALYZER_RS_PLATE_FAULT_RE = /ERROR-(47003|47006|47012|47014)\b/i;
 const ERROR_ANALYZER_TIC_TEMPERATURE_RE = /ERROR-5029\b.*?\bTIC temperature spread out of tolerance\b/i;
 const ERROR_ANALYZER_TIC_PRESSURE_RE = /ERROR-5030\b.*?\bTIC pressure spread out of tolerance\b/i;
@@ -53,7 +70,7 @@ const ERROR_ANALYZER_KUKA_COMMS_SATISFIED_RE = /^IL_PLC_TO_KUKA_COMMS became sat
 const ERROR_ANALYZER_KUKA_COMMS_UNLATCHED_RE = /^IL_PLC_TO_KUKA_COMMS became UN-LATCHED\b/i;
 const ERROR_ANALYZER_KUKA_ONLINE_RE = /^PTS250_DEVICE_KUKA_KRL_SW is ONLINE\b/i;
 const ERROR_ANALYZER_RAW_CANDIDATE_RE =
-  /ERROR-|Logging Abnormal Termination Condition:|Heap Free (?:WARNING|CRITICAL)|Range Shifter calibration check finished\.|spot size is out of tolerance|Beam-On time of|Nozzle Collision Detected|Position mismatch error:|ACM interrupt received in error state\.|IL_PLC_TO_KUKA_COMMS became|PTS250_DEVICE_KUKA_KRL_SW is ONLINE|MOTION_ERROR_GALIL_INVALID_BG_WHILE_DISABLED|\(Node\s+\d+\).*?err\.\s*:|G[45]\s*\((?:RF|Cryostat)\).*?pressure\s+of/i;
+  /ERROR-|Logging Abnormal Termination Condition:|Heap Free (?:WARNING|CRITICAL)|Range Shifter calibration check finished\.|spot size is out of tolerance|Beam-On time of|Nozzle Collision Detected|Position mismatch error:|ACM interrupt received in error state\.|Motor timeout has occurred\.|Sync timeout has occurred\.|ACM Controller current state:|Treatment stopped at pulse|IL_ACM_CONTROLLER_LOADED became unsatisfied\.|No RF forward power detected|IL_PLC_TO_KUKA_COMMS became|PTS250_DEVICE_KUKA_KRL_SW is ONLINE|MOTION_ERROR_GALIL_INVALID_BG_WHILE_DISABLED|\(Node\s+\d+\).*?(?:err\.|actual)\s*:|G[45]\s*\((?:RF|Cryostat)\).*?pressure\s+of/i;
 const ERROR_ANALYZER_RAW_DATA_RECORD_RE =
   /^\ufeff?\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?,/;
 const ERROR_ANALYZER_AA_AXIS_BY_RIGHT_BIT = Object.freeze([
@@ -195,6 +212,10 @@ const ERROR_ANALYZER_CORRELATIONS = [
 ];
 
 const ERROR_ANALYZER_RULES = [
+  ...ERROR_ANALYZER_AA_DETAIL_RULES.map(({ id, pattern }) => ({
+    id, label: "AA context", level: "warning", supportOnly: true,
+    matches: (row) => pattern.test(row.message)
+  })),
   {
     id: "errorCode",
     label: "ERROR Code",
@@ -327,6 +348,9 @@ const ERROR_ANALYZER_RULE_BY_ID = new Map(ERROR_ANALYZER_RULES.map((rule) => [ru
 function findErrorAnalyzerRule(message, extra = "") {
   const text = String(message || "");
   const extraText = String(extra || "");
+
+  const aaDetail = ERROR_ANALYZER_AA_DETAIL_RULES.find(({ pattern }) => pattern.test(text));
+  if (aaDetail) return ERROR_ANALYZER_RULE_BY_ID.get(aaDetail.id);
 
   if (
     (text.includes("ERROR-") || extraText.includes("ERROR-")) &&
@@ -594,7 +618,7 @@ async function parseErrorAnalyzerFiles(files, onProgress) {
       mergeErrorAnalyzerCorrelatedAlerts(
         mergeErrorAnalyzerRsCvEvidenceAlerts(
           mergeErrorAnalyzerDoseComparisonEvidence(
-            mergeErrorAnalyzerDosPairAlerts(mergeErrorAnalyzerVacuumAlerts(chronologicalAlerts))
+            mergeErrorAnalyzerDosPairAlerts(mergeErrorAnalyzerVacuumAlerts(mergeErrorAnalyzerAaCvAlerts(chronologicalAlerts)))
           )
         )
       )
@@ -629,7 +653,7 @@ function parseErrorAnalyzerCsvText(text, sourceFile, result, alertMap) {
       }
 
       logicalRowIndex += 1;
-      const timestamp = String(columns[headerIndexes.timestamp] || "").trim();
+      const timestamp = getErrorAnalyzerRecordTimestamp(columns, headerIndexes);
       updateErrorAnalyzerTimeRange(result.timeRange, timestamp);
       const message = String(columns[headerIndexes.message] || "").trim();
       if (!timestamp && !message) return;
@@ -663,7 +687,8 @@ function parseErrorAnalyzerCsvText(text, sourceFile, result, alertMap) {
         recordIndex === 0 ||
         headerIndexes?.timestamp !== 0 ||
         !ERROR_ANALYZER_RAW_DATA_RECORD_RE.test(rawRecord) ||
-        ERROR_ANALYZER_RAW_CANDIDATE_RE.test(rawRecord),
+        ERROR_ANALYZER_RAW_CANDIDATE_RE.test(rawRecord) ||
+        ERROR_ANALYZER_AA_CV_CANDIDATE_RE.test(rawRecord),
       onSkipped: (rawRecord) => {
         updateErrorAnalyzerTimeRange(result.timeRange, rawRecord.slice(0, rawRecord.indexOf(",")));
         logicalRowIndex += 1;
@@ -988,37 +1013,136 @@ function combineErrorAnalyzerAlerts(evidence, result, correlation) {
   };
 }
 
+function mergeErrorAnalyzerAaCvAlerts(alerts) {
+  const groups = [];
+  const activeByFile = new Map();
+  const consumed = new Set();
+  alerts.forEach((alert, index) => {
+    const isAcm = alert.source === "ACM_SW";
+    const time = parseErrorAnalyzerTimestampMs(alert.timestamp);
+    if (!Number.isFinite(time)) return;
+    if (isAcm && ["aaCvStartEvidence", "aaCvResetEvidence"].includes(alert.ruleId)) {
+      activeByFile.delete(alert.sourceFile);
+      return;
+    }
+    const detailAxis = isAcm ? alert.message.match(ERROR_ANALYZER_AA_CV_FAILURE_RE)?.[1]?.toUpperCase() : "";
+    const detail = Boolean(detailAxis);
+    const mask = isAcm && ERROR_ANALYZER_AA_CV_MASK_RE.test(alert.message);
+    const controller = isAcm && alert.ruleId === "aaControllerErrorEvidence" &&
+      /error type:\s*CALIBRATION VERIFICATION FAILED\s*$/i.test(alert.message);
+    const interlock = alert.source === "MCC" && alert.ruleId === "aaErrorInterlockEvidence";
+    if (!detail && !mask && !controller && !interlock) return;
+
+    let group = activeByFile.get(alert.sourceFile);
+    const elapsed = group ? time - group.time : Infinity;
+    if (interlock) {
+      if (!group || time - group.lastTime > 3000 || elapsed > 30000) return;
+    } else if (!group || elapsed > 30000 ||
+        (detail && (group.closed || group.detailAxes.has(detailAxis))) ||
+        (mask && group.hasMask) || (controller && group.hasController)) {
+      group = { base: alert, time, lastTime: time, evidence: [], detailAxes: new Set(), closed: false, hasMask: false, hasController: false };
+      groups.push(group);
+      activeByFile.set(alert.sourceFile, group);
+    }
+    group.evidence.push({ alert, priority: detail ? 0 : mask ? 1 : controller ? 2 : 3 });
+    if (detail) group.detailAxes.add(detailAxis);
+    group.lastTime = time;
+    group.closed ||= Boolean(mask || controller);
+    group.hasMask ||= Boolean(mask);
+    group.hasController ||= Boolean(controller);
+    consumed.add(index);
+  });
+
+  const combined = groups.map(({ base, evidence }) => {
+    evidence.sort((a, b) => a.priority - b.priority || a.alert.timestamp.localeCompare(b.alert.timestamp));
+    const axes = new Set();
+    evidence.forEach(({ alert }) => {
+      const detail = alert.message.match(ERROR_ANALYZER_AA_CV_FAILURE_RE);
+      if (detail) axes.add(detail[1].toUpperCase());
+      const mask = alert.message.match(ERROR_ANALYZER_AA_CV_MASK_RE);
+      if (mask) {
+        // CV is a pass mask: ZERO means failure. Fault masks elsewhere use ONE.
+        mask[1].replace(/\|/g, "").split("").reverse().forEach((bit, bitIndex) => {
+          if (bit === "0") axes.add(ERROR_ANALYZER_AA_AXIS_BY_RIGHT_BIT[bitIndex]);
+        });
+      }
+    });
+    const failedAxes = ERROR_ANALYZER_AA_AXIS_BY_RIGHT_BIT.filter((axis) => axes.has(axis));
+    const messages = Array.from(new Set(evidence.map(({ alert }) => alert.message)));
+    return {
+      ...cloneErrorAnalyzerAlert(base),
+      ruleId: "aaCvFailure", ruleLabel: "AA CV Fail", typeLabels: ["AA CV Fail"],
+      level: "warning", incidentKind: "adaptiveApertureCv", supportOnly: false,
+      note: `${failedAxes.length ? failedAxes.map(formatErrorAnalyzerAaAxis).join(" / ") : "AA"} CV Fail`,
+      source: Array.from(new Set(evidence.map(({ alert }) => getErrorAnalyzerSourceLabel(alert)))).join("; "),
+      subsystem: "", messages, message: messages.join("\n"),
+      relatedRows: evidence.reduce((sum, { alert }) => sum + Number(alert.relatedRows || 1), 0)
+    };
+  });
+  return [...alerts.filter((alert, index) => !consumed.has(index)), ...combined]
+    .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+}
+
 function mergeErrorAnalyzerAdaptiveApertureEvidence(alerts) {
   const merged = alerts.map(cloneErrorAnalyzerAlert);
   const consumedIndexes = new Set();
 
   merged.forEach((termination, terminationIndex) => {
-    if (!isErrorAnalyzerTermination(termination, "AA_POSITION_MISMATCH")) return;
+    const isPosition = isErrorAnalyzerTermination(termination, "AA_POSITION_MISMATCH");
+    const isLoaded = isErrorAnalyzerTermination(termination, "AA_SUBSYSTEM_LOADED");
+    const isTimeout = termination.ruleId === "errorCode" && ERROR_ANALYZER_AA_TIMEOUT_RE.test(termination.message);
+    if (!isPosition && !isLoaded && !isTimeout) return;
 
     const terminationTime = parseErrorAnalyzerTimestampMs(termination.timestamp);
     const candidates = [];
     for (let index = terminationIndex - 1; index >= 0; index -= 1) {
       const candidate = merged[index];
       const elapsed = terminationTime - parseErrorAnalyzerTimestampMs(candidate.timestamp);
-      if (Number.isFinite(elapsed) && elapsed > 2000) break;
+      if (Number.isFinite(elapsed) && elapsed > (isTimeout ? 12000 : 2000)) break;
       if (candidate.sourceFile === termination.sourceFile && Number.isFinite(elapsed) && elapsed >= 0) {
+        // An earlier AA termination bounds this incident, even inside the window.
+        if (isErrorAnalyzerTermination(candidate, "AA_POSITION_MISMATCH") ||
+            isErrorAnalyzerTermination(candidate, "AA_SUBSYSTEM_LOADED")) break;
+        if (consumedIndexes.has(index)) continue;
+        if (ERROR_ANALYZER_AA_DETAIL_RULES.some(({ id }) => id === candidate.ruleId)) {
+          const expectedSource = ["aaLoadedEvidence", "aaNoRfEvidence"].includes(candidate.ruleId)
+            ? "MCC" : "ACM_SW";
+          if (candidate.source !== expectedSource) continue;
+        }
         candidates.push({ alert: candidate, index });
       }
     }
 
-    const maskEvidence =
-      candidates.find(({ alert }) => alert.ruleId === "aaPositionMismatchEvidence") ||
-      candidates.find(({ alert }) => alert.ruleId === "aaInterruptEvidence");
+    const maskEvidence = candidates.find(({ alert }) => [
+      "aaPositionMismatchEvidence", "aaMotorTimeoutEvidence", "aaSyncTimeoutEvidence"
+    ].includes(alert.ruleId)) || candidates.find(({ alert }) => alert.ruleId === "aaInterruptEvidence") ||
+      candidates.find(({ alert }) => alert.ruleId === "aaControllerErrorEvidence");
+    // A termination/timeout alone does not establish a cause or a failed axis.
+    if (!isPosition && !maskEvidence) return;
+    const isMotor = maskEvidence?.alert.ruleId === "aaMotorTimeoutEvidence";
+    const isSync = maskEvidence?.alert.ruleId === "aaSyncTimeoutEvidence";
+    const isController = maskEvidence?.alert.ruleId === "aaControllerErrorEvidence";
+    const failureLabel = isMotor ? "Motor Timeout" : isPosition ||
+      maskEvidence?.alert.ruleId === "aaPositionMismatchEvidence" ? "Pos Mismatch" : isTimeout ? "AA Timeout" : "AA Fault";
+    const rootTime = parseErrorAnalyzerTimestampMs(maskEvidence?.alert.timestamp);
     const failedAxes = getErrorAnalyzerAaAxes(maskEvidence?.alert.message);
     const axisEvidence = failedAxes
       .map((axis) =>
         candidates.find(
           ({ alert }) =>
-            alert.ruleId === "aaAxisStatusEvidence" && getErrorAnalyzerAaAxis(alert.message) === axis
+            alert.ruleId === "aaAxisStatusEvidence" && getErrorAnalyzerAaAxis(alert.message) === axis &&
+            parseErrorAnalyzerTimestampMs(alert.timestamp) >= rootTime
         )
       )
       .filter(Boolean);
-    const evidence = [maskEvidence, ...axisEvidence].filter(Boolean);
+    const syncContext = isSync || isController ? ["aaNoRfEvidence", "aaControllerErrorEvidence", "aaStoppedEvidence", "aaLoadedEvidence"]
+      .map((id) => candidates.find(({ alert }) => alert.ruleId === id &&
+        (id !== "aaNoRfEvidence" || isSync) &&
+        (id === "aaNoRfEvidence"
+          ? parseErrorAnalyzerTimestampMs(alert.timestamp) <= rootTime
+          : parseErrorAnalyzerTimestampMs(alert.timestamp) >= rootTime)))
+      .filter(Boolean) : [];
+    const evidence = [maskEvidence, ...axisEvidence, ...syncContext].filter(Boolean);
     const messages = Array.from(
       new Set([
         ...evidence.flatMap(({ alert }) => alert.messages || [alert.message]),
@@ -1037,16 +1161,17 @@ function mergeErrorAnalyzerAdaptiveApertureEvidence(alerts) {
     evidence.forEach(({ index }) => consumedIndexes.add(index));
     merged[terminationIndex] = {
       ...termination,
-      ruleLabel: "sAAPos",
-      typeLabels: ["sAAPos"],
+      ruleLabel: isPosition ? "sAAPos" : termination.ruleLabel,
+      typeLabels: [isPosition ? "sAAPos" : termination.ruleLabel],
       source: sourceLabels.join("; "),
       subsystem: "",
       message: messages.join("\n"),
       messages,
-      note: failedAxes.length
-        ? `${failedAxes.map(formatErrorAnalyzerAaAxis).join(" / ")} Pos Mismatch`
-        : "AA Pos Mismatch",
-      incidentKind: "adaptiveAperturePosition",
+      note: isSync ? "AA Sync Timeout" : isController
+        ? `AA ${maskEvidence.alert.message.match(/error type:\s*(.+)/i)?.[1] || "Controller Error"}` : failedAxes.length
+        ? `${failedAxes.map(formatErrorAnalyzerAaAxis).join(" / ")} ${failureLabel}`
+        : isMotor ? "AA Motor Timeout" : isTimeout ? "AA Timeout" : "AA Pos Mismatch",
+      incidentKind: isSync ? "adaptiveApertureSync" : "adaptiveAperturePosition",
       supportOnly: false,
       relatedRows:
         Number(termination.relatedRows || 1) +
@@ -1060,7 +1185,8 @@ function mergeErrorAnalyzerAdaptiveApertureEvidence(alerts) {
 function getErrorAnalyzerAaAxes(message) {
   const text = String(message || "");
   const match =
-    text.match(ERROR_ANALYZER_AA_POSITION_MISMATCH_RE) || text.match(ERROR_ANALYZER_AA_INTERRUPT_RE);
+    text.match(ERROR_ANALYZER_AA_POSITION_MISMATCH_RE) || text.match(ERROR_ANALYZER_AA_MOTOR_TIMEOUT_RE) ||
+    text.match(ERROR_ANALYZER_AA_INTERRUPT_RE);
   const reversedBits = String(match?.[1] || "")
     .replace(/\|/g, "")
     .split("")
@@ -1092,7 +1218,8 @@ function mergeErrorAnalyzerAdaptiveApertureAlerts(alerts) {
 
   alerts.forEach((originalAlert) => {
     const alert = cloneErrorAnalyzerAlert(originalAlert);
-    if (alert.ruleId !== "errorCode" || !ERROR_ANALYZER_AA_TIMEOUT_RE.test(alert.message)) {
+    if (alert.ruleId !== "errorCode" || !ERROR_ANALYZER_AA_TIMEOUT_RE.test(alert.message) ||
+        String(alert.incidentKind || "").startsWith("adaptiveAperture")) {
       merged.push(alert);
       return;
     }
@@ -1107,7 +1234,8 @@ function mergeErrorAnalyzerAdaptiveApertureAlerts(alerts) {
         candidate.sourceFile === alert.sourceFile &&
         Number.isFinite(elapsed) &&
         elapsed >= 0 &&
-        isErrorAnalyzerTermination(candidate, "AA_POSITION_MISMATCH")
+        (isErrorAnalyzerTermination(candidate, "AA_POSITION_MISMATCH") ||
+         isErrorAnalyzerTermination(candidate, "AA_SUBSYSTEM_LOADED"))
       ) {
         terminationIndex = index;
         break;
@@ -1129,8 +1257,8 @@ function mergeErrorAnalyzerAdaptiveApertureAlerts(alerts) {
 
     merged[terminationIndex] = {
       ...termination,
-      ruleLabel: "sAAPos",
-      typeLabels: ["sAAPos"],
+      ruleLabel: termination.ruleLabel,
+      typeLabels: [termination.ruleLabel],
       source: sourceLabels.join("; "),
       subsystem: "",
       message: messages.join("\n"),
@@ -1896,6 +2024,7 @@ function getErrorAnalyzerHeaderIndexes(header) {
   const normalized = header.map((value) => String(value || "").trim());
   const indexes = {
     timestamp: normalized.findIndex((name) => name === "TC Timestamp" || name === "TC Datetime"),
+    date: normalized.indexOf("TC Date"),
     severity: normalized.indexOf("Severity"),
     source: normalized.indexOf("Source"),
     subsystem: normalized.indexOf("Subsystem"),
@@ -1929,7 +2058,7 @@ function getErrorAnalyzerDefaultHeaderIndexes() {
 
 function makeErrorAnalyzerRow(columns, indexes, sourceFile, rowIndex) {
   const get = (index) => (index >= 0 ? String(columns[index] || "").trim() : "");
-  const timestamp = get(indexes.timestamp);
+  const timestamp = getErrorAnalyzerRecordTimestamp(columns, indexes);
   const message = get(indexes.message);
   if (!timestamp && !message) return null;
   return {
@@ -1943,6 +2072,18 @@ function makeErrorAnalyzerRow(columns, indexes, sourceFile, rowIndex) {
     message,
     extra: [get(indexes.extra), get(indexes.codeLine)].filter(Boolean).join(": ")
   };
+}
+
+function getErrorAnalyzerRecordTimestamp(columns, indexes) {
+  const timestamp = String(columns[indexes.timestamp] || "").trim();
+  // HALO exports either a full TC datetime or separate TC Date / TC Timestamp.
+  // MCC time may belong to a different date and must not supply the TC date.
+  if (!/^\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(timestamp)) return timestamp;
+  const date = String(columns[indexes.date] || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    throw new Error("TC Timestamp 只有时分秒，缺少有效的 TC Date 日期列，无法关联报错时间。");
+  }
+  return `${date} ${timestamp}`;
 }
 
 function renderErrorAnalyzer() {
@@ -2196,8 +2337,22 @@ function renderErrorAnalyzerTypes(alert) {
     .join("");
 }
 
+function getErrorAnalyzerAaCvMeasurement(message) {
+  const detail = message.match(ERROR_ANALYZER_AA_CV_FAILURE_RE);
+  if (!detail) return null;
+  const expected = message.match(/Expected (?:index position|HS):\s*([-+]?\d+(?:\.\d+)?)\s*ct/i);
+  const measured = message.match(/(?:Measured|Actual):\s*([-+]?\d+(?:\.\d+)?)\s*ct/i);
+  if (!expected || !measured) return null;
+  const delta = Number((Number(measured[1]) - Number(expected[1])).toFixed(6));
+  return { axis: formatErrorAnalyzerAaAxis(detail[1]), delta: `${delta >= 0 ? "+" : ""}${delta} ct` };
+}
+
 function renderErrorAnalyzerNote(alert) {
   const { main, axis } = getErrorAnalyzerNoteDisplayParts(alert);
+  const cvDeltas = alert.incidentKind === "adaptiveApertureCv"
+    ? (alert.messages || [alert.message]).map(getErrorAnalyzerAaCvMeasurement).filter(Boolean)
+      .map((value) => `${value.axis} Δ ${value.delta}`).join(" / ")
+    : "";
   const explanation = getErrorAnalyzerInterlockExplanation(getErrorAnalyzerInterlockForAlert(alert));
   const title = explanation ? ` title="${escapeErrorAnalyzerHtml(explanation)}"` : "";
   const content = [
@@ -2206,6 +2361,9 @@ function renderErrorAnalyzerNote(alert) {
       : "",
     axis
       ? `<span class="error-analyzer-note-axis">${escapeErrorAnalyzerHtml(axis)}</span>`
+      : "",
+    cvDeltas
+      ? `<span class="error-analyzer-note-axis" title="Δ = 实测−期望；ct 为日志原始计数">${escapeErrorAnalyzerHtml(cvDeltas)}</span>`
       : ""
   ]
     .filter(Boolean)
@@ -2317,12 +2475,14 @@ function renderErrorAnalyzerMessages(alert) {
       ? alert.messages
       : String(alert.message || "").split("\n");
   const renderLine = (message, className = "") =>
-    `<div class="error-analyzer-message-line${className}" title="${escapeErrorAnalyzerHtml(message)}">${highlightErrorAnalyzerMessage(message, alert)}</div>`;
+    `<div class="error-analyzer-message-line${className}" title="${escapeErrorAnalyzerHtml(message)}">${/^No RF forward power detected/.test(message) ? "此前 RF 上下文：" : ""}${highlightErrorAnalyzerMessage(message, alert)}</div>`;
 
   if (messages.length <= 3) return messages.map((message) => renderLine(message)).join("");
 
-  const visibleMessages = messages.slice(0, 3);
-  const hiddenMessages = messages.slice(3);
+  const syncPreview = messages.filter((message) => /^Sync timeout has occurred\.|^ACM Controller current state:|^Logging Abnormal Termination Condition:/.test(message));
+  const visibleMessages = syncPreview.length === 3 && /Sync timeout has occurred\./.test(alert.message)
+    ? syncPreview : messages.slice(0, 3);
+  const hiddenMessages = messages.filter((message) => !visibleMessages.includes(message));
   const firstMessage = `
     <div class="error-analyzer-message-line error-analyzer-message-line-with-toggle">
       <span title="${escapeErrorAnalyzerHtml(visibleMessages[0])}">${highlightErrorAnalyzerMessage(visibleMessages[0], alert)}</span>
@@ -2346,13 +2506,30 @@ function renderErrorAnalyzerMessages(alert) {
 
 function highlightErrorAnalyzerMessage(message, alert) {
   const html = escapeErrorAnalyzerHtml(message);
+  if (alert.incidentKind === "adaptiveApertureCv") {
+    const measurement = getErrorAnalyzerAaCvMeasurement(message);
+    let highlighted = html
+      .replace(/\b(A|B[12]|C[12][A-G])(?=\s*\(Node)/gi, '<span class="error-analyzer-evidence-label">$1</span>')
+      .replace(/(Expected (?:index position|HS):\s*|Measured:\s*|Actual:\s*|CV tol\.:\s*)([-+]?\d+(?:\.\d+)?\s*ct)/gi, '$1<span class="error-analyzer-evidence-label">$2</span>')
+      .replace(/(\(0\s*=\s*fail\):\s*)([01](?:\|[01]{4}){4})/i, '$1<span class="error-analyzer-evidence-label">$2</span>')
+      .replace(/CALIBRATION VERIFICATION FAILED/g, '<span class="error-analyzer-evidence-label">CALIBRATION VERIFICATION FAILED</span>');
+    if (measurement) {
+      highlighted += ` <span class="error-analyzer-evidence-label">[Δ(实测−期望): ${measurement.delta}]</span>`;
+    }
+    return highlighted;
+  }
   if (alert.ruleId === "vacuum") return highlightErrorAnalyzerVacuumMessage(html);
   if (ERROR_ANALYZER_DTIME_DETAIL_RE.test(message)) return highlightErrorAnalyzerDTimeMessage(html);
-  if (ERROR_ANALYZER_AA_POSITION_MISMATCH_RE.test(message)) {
+  if (ERROR_ANALYZER_AA_POSITION_MISMATCH_RE.test(message) || ERROR_ANALYZER_AA_MOTOR_TIMEOUT_RE.test(message)) {
     return highlightErrorAnalyzerAaPositionMismatchMessage(html);
   }
   if (ERROR_ANALYZER_AA_AXIS_STATUS_RE.test(message)) {
     return highlightErrorAnalyzerAaAxisStatusMessage(html);
+  }
+  if (ERROR_ANALYZER_AA_DETAIL_RULES.some(({ pattern }) => pattern.test(message))) {
+    return html
+      .replace(/\b(Sync timeout|SYNC TIMEOUT|ERROR\/INVALID)\b/g, '<span class="error-analyzer-evidence-label">$1</span>')
+      .replace(/(stopped at pulse )(\d+\/\d+)/i, '$1<span class="error-analyzer-evidence-label">$2</span>');
   }
   if (
     alert.incidentKind === "rsCalibrationVerification" ||
@@ -2409,7 +2586,7 @@ function highlightErrorAnalyzerDTimeMessage(html) {
 
 function highlightErrorAnalyzerAaPositionMismatchMessage(html) {
   return html.replace(
-    /(\bPosition mismatch error:\s*)([01](?:\|[01]{4}){4})\b/i,
+    /(\bPosition mismatch error:\s*|\bThe following axes are still moving:\s*)([01](?:\|[01]{4}){4})\b/i,
     '$1<span class="error-analyzer-evidence-label">$2</span>'
   );
 }
@@ -2420,7 +2597,7 @@ function highlightErrorAnalyzerAaAxisStatusMessage(html) {
       /^((?:A|B[12]|C[12][A-G]))(?=\s*\(Node)/i,
       '<span class="error-analyzer-evidence-label">$1</span>'
     )
-    .replace(/\b(target|err\.?|curr\.?)(?=\s*:)/gi, '<span class="error-analyzer-evidence-label">$1</span>');
+    .replace(/\b(target|err\.?|curr\.?|actual)(?=\s*:)/gi, '<span class="error-analyzer-evidence-label">$1</span>');
 }
 
 function highlightErrorAnalyzerRangeShifterMotionMessage(html) {

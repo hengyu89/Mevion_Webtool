@@ -21,6 +21,195 @@ vm.runInContext(
 
 const header = "TC Timestamp,Severity,Source,Subsystem,Category,UTC Timestamp,Message Text,Extra Text";
 
+function aaCsv(events) {
+  return makeCsv(events.map(([time, message, source = "ACM_SW"]) =>
+    [`2026-05-14 12:31:${time}`, "INFO", source, "TEST", "NO_ERROR", "", message, "AA.cpp"]
+      .map((value) => `"${value.replaceAll('"', '""')}"`).join(",")
+  ));
+}
+
+const aaMotor = "Motor timeout has occurred. The following axes are still moving: 1|0000|0000|0000|0000, move seq: 0|1111|1100|0001|0100, overshoot seq: 0";
+const aaC2g = "C2G (Node 17) target: -300 actual: -874 primary: -878 hs: -22848 C2G (Node 17)";
+const aaPositionStop = "Logging Abnormal Termination Condition: AA_POSITION_MISMATCH in CLINICAL";
+const aaLoadedStop = "Logging Abnormal Termination Condition: AA_SUBSYSTEM_LOADED in CLINICAL";
+
+test("AA motor timeout decodes C2G and retains only its actual-position snapshot", async () => {
+  const csv = aaCsv([
+    ["48.068", aaMotor],
+    ["48.135", "A (Node 1) target: -12154 actual: -12135 primary: -62231"],
+    ["48.503", aaC2g], ["48.507", aaPositionStop, "MCC"]
+  ]);
+  const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("motor.csv", csv)]);
+  assert.equal(result.alerts.length, 1);
+  const alert = result.alerts[0];
+  assert.equal(alert.note, "C2g Motor Timeout");
+  assert.equal(alert.ruleLabel, "sAAPos");
+  assert.equal(alert.timestamp, "2026-05-14 12:31:48.507");
+  assert.deepEqual(Array.from(alert.messages), [aaMotor, aaC2g, aaPositionStop]);
+  assert.match(context.errorAnalyzerTestApi.highlightErrorAnalyzerMessage(aaMotor, alert), /evidence-label">1\|0000\|0000\|0000\|0000<\/span>/);
+  assert.match(context.errorAnalyzerTestApi.highlightErrorAnalyzerMessage(aaC2g, alert), /evidence-label">actual<\/span>/);
+});
+
+test("AA sync timeout preserves the causal sequence and nearby RF context without assigning an axis", async () => {
+  const messages = [
+    "No RF forward power detected for the last 3 seconds during beam ON",
+    "Sync timeout has occurred.",
+    "ACM Controller current state: BEAM ON, new state: ERROR/INVALID, error type: SYNC TIMEOUT",
+    "Treatment stopped at pulse 1/2720 in 3972 msec. 1.2.3",
+    "IL_ACM_CONTROLLER_LOADED became unsatisfied. Loaded: false. Config verified: true. Map verified: false. Translation verified: false. In READY/BEAM ON/PAUSE state: false",
+    aaLoadedStop
+  ];
+  const csv = aaCsv([
+    ["47.035", messages[0], "MCC"], ["47.846", messages[1]],
+    ["47.851", messages[2]], ["47.853", messages[3]],
+    ["48.273", aaC2g], ["48.375", messages[4], "MCC"], ["48.410", messages[5], "MCC"]
+  ]);
+  const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("sync.csv", csv)]);
+  assert.equal(result.alerts.length, 1);
+  assert.equal(result.alerts[0].note, "AA Sync Timeout");
+  assert.equal(result.alerts[0].ruleLabel, "AA_SUBSYSTEM_LOADED");
+  assert.deepEqual(Array.from(result.alerts[0].messages), [messages[1], messages[0], ...messages.slice(2)]);
+  const html = context.errorAnalyzerTestApi.renderErrorAnalyzerMessages(result.alerts[0]);
+  const [preview, extra] = html.split('<div class="error-analyzer-message-extra" hidden>');
+  assert.match(preview, /Sync timeout/);
+  assert.match(preview, /AA_SUBSYSTEM_LOADED/);
+  assert.doesNotMatch(preview, /No RF forward/);
+  assert.match(extra, /此前 RF 上下文/);
+});
+
+test("AA loaded termination without sync evidence retains its original meaning", async () => {
+  const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("unknown.csv", aaCsv([
+    ["48.410", aaLoadedStop, "MCC"]
+  ]))]);
+  assert.equal(result.alerts.length, 1);
+  assert.notEqual(result.alerts[0].note, "AA Sync Timeout");
+  assert.deepEqual(Array.from(result.alerts[0].messages), [aaLoadedStop]);
+});
+
+test("AA evidence does not cross a previous termination inside the two-second window", async () => {
+  const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("adjacent.csv", aaCsv([
+    ["48.068", aaMotor], ["48.100", aaC2g], ["48.200", aaPositionStop, "MCC"],
+    ["48.700", aaPositionStop, "MCC"]
+  ]))]);
+  assert.equal(result.alerts.length, 2);
+  assert.equal(result.alerts[0].note, "C2g Motor Timeout");
+  assert.deepEqual(Array.from(result.alerts[1].messages), [aaPositionStop]);
+});
+
+test("AA timeout evidence remains bounded by file, time, and ACM source", async () => {
+  for (const [name, events, extra] of [
+    ["stale", [["45.000", aaMotor], ["48.507", aaPositionStop, "MCC"]], []],
+    ["other-source", [["48.068", aaMotor, "XYZ_SW"], ["48.507", aaPositionStop, "MCC"]], []],
+    ["other-file", [["48.507", aaPositionStop, "MCC"]], [mockFile("other.csv", aaCsv([["48.068", aaMotor]]))]]
+  ]) {
+    const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([
+      mockFile(`${name}.csv`, aaCsv(events)), ...extra
+    ]);
+    assert.equal(result.alerts.length, 1, name);
+    assert.deepEqual(Array.from(result.alerts[0].messages), [aaPositionStop], name);
+  }
+});
+
+test("AA motor timeout supports multiple axes and does not decode move-sequence bits as failures", async () => {
+  const multi = aaMotor.replace("1|0000|0000|0000|0000", "1|0000|0000|0000|0010");
+  const b1 = "B1 (Node 2) target: -18056 actual: -18055 primary: 184891";
+  const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("multi.csv", aaCsv([
+    ["48.068", multi], ["48.158", b1], ["48.503", aaC2g], ["48.507", aaPositionStop, "MCC"]
+  ]))]);
+  assert.equal(result.alerts[0].note, "B1 / C2g Motor Timeout");
+  assert.deepEqual(Array.from(result.alerts[0].messages), [multi, b1, aaC2g, aaPositionStop]);
+});
+
+test("AA axis snapshots before the timeout are not reused", async () => {
+  const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("old-axis.csv", aaCsv([
+    ["48.000", aaC2g], ["48.068", aaMotor], ["48.507", aaPositionStop, "MCC"]
+  ]))]);
+  assert.deepEqual(Array.from(result.alerts[0].messages), [aaMotor, aaPositionStop]);
+});
+
+test("AA standalone ERROR-46040 timeout uses fault bits and the matching axis without a termination", async () => {
+  const timeout = "ERROR-46040: Adaptive Aperture timeout error on pulse 380 [Interrupt]";
+  for (const [mask, axis, node] of [["0|0000|0000|0000|0001", "A", 1], ["0|0000|0000|0000|0100", "B2", 3]]) {
+    const fault = aaMotor.replace("1|0000|0000|0000|0000", mask);
+    const snapshot = `${axis} (Node ${node}) target: -300 actual: -874 primary: -878`;
+    const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile(`${axis}.csv`, aaCsv([
+      ["48.000", fault], ["48.100", snapshot], ["57.000", timeout, "XYZ_SW"]
+    ]))]);
+    assert.equal(result.alerts.length, 1);
+    assert.equal(result.alerts[0].note, `${axis} Motor Timeout`);
+    assert.equal(result.alerts[0].ruleLabel, "sAAErr");
+    assert.deepEqual(Array.from(result.alerts[0].messages), [fault, snapshot, timeout]);
+  }
+});
+
+test("AA subsystem loaded uses the actual motor or controller failure, not a fixed sync label", async () => {
+  for (const [root, note, axisRows] of [
+    [aaMotor, "C2g Motor Timeout", [["48.100", aaC2g]]],
+    ["ACM Controller current state: BEAM ON, new state: ERROR/INVALID, error type: AXIS MOVE FAILED", "AA AXIS MOVE FAILED", []]
+  ]) {
+    const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("loaded.csv", aaCsv([
+      ["48.000", root], ...axisRows, ["48.410", aaLoadedStop, "MCC"]
+    ]))]);
+    assert.equal(result.alerts[0].note, note);
+    assert.equal(result.alerts[0].ruleLabel, "AA_SUBSYSTEM_LOADED");
+    assert.equal(result.alerts[0].messages[0], root);
+    assert.equal(result.alerts[0].messages.at(-1), aaLoadedStop);
+  }
+});
+
+test("AA timeout after loaded termination joins the same incident and retains sync evidence", async () => {
+  const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("loaded-timeout.csv", aaCsv([
+    ["48.000", "Sync timeout has occurred."], ["48.410", aaLoadedStop, "MCC"],
+    ["57.000", "ERROR-46040: Adaptive Aperture timeout error on pulse 1 [Interrupt]", "XYZ_SW"]
+  ]))]);
+  assert.equal(result.alerts.length, 1);
+  assert.equal(result.alerts[0].note, "AA Sync Timeout");
+  assert.equal(result.alerts[0].ruleLabel, "AA_SUBSYSTEM_LOADED");
+  assert.equal(result.alerts[0].messages.length, 3);
+});
+
+test("AA zero moving-axis mask does not borrow axes from move sequence or snapshots", async () => {
+  const zero = aaMotor.replace("1|0000|0000|0000|0000", "0|0000|0000|0000|0000");
+  const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("zero.csv", aaCsv([
+    ["48.000", zero], ["48.100", aaC2g], ["48.410", aaPositionStop, "MCC"]
+  ]))]);
+  assert.equal(result.alerts[0].note, "AA Motor Timeout");
+  assert.deepEqual(Array.from(result.alerts[0].messages), [zero, aaPositionStop]);
+});
+
+test("AA timeout with a fresh fault does not attach to an older terminated incident", async () => {
+  const timeout = "ERROR-46040: Adaptive Aperture timeout error on pulse 380 [Interrupt]";
+  const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("fresh.csv", aaCsv([
+    ["40.000", aaPositionStop, "MCC"], ["45.000", aaMotor],
+    ["45.100", aaC2g], ["50.000", timeout, "XYZ_SW"]
+  ]))]);
+  assert.equal(result.alerts.length, 2);
+  assert.deepEqual(Array.from(result.alerts[0].messages), [aaPositionStop]);
+  assert.deepEqual(Array.from(result.alerts[1].messages), [aaMotor, aaC2g, timeout]);
+});
+
+test("AA fault bits map all 17 axes from right to left and export only matching snapshots", async () => {
+  const axes = ["A", "B1", "B2", "C1A", "C1B", "C1C", "C1D", "C1E", "C1F", "C1G", "C2A", "C2B", "C2C", "C2D", "C2E", "C2F", "C2G"];
+  for (let index = 0; index < axes.length; index += 1) {
+    const bits = (2 ** index).toString(2).padStart(17, "0");
+    const mask = [bits[0], bits.slice(1, 5), bits.slice(5, 9), bits.slice(9, 13), bits.slice(13)].join("|");
+    const snapshots = axes.map((axis, node) => `${axis} (Node ${node + 1}) target: -300 actual: -874 primary: -878`);
+    for (const root of [
+      `Position mismatch error: ${mask}`,
+      aaMotor.replace("1|0000|0000|0000|0000", mask)
+    ]) {
+      const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("axis.csv", aaCsv([
+        ["48.000", root], ...snapshots.map((message) => ["48.100", message]),
+        ["48.410", aaPositionStop, "MCC"]
+      ]))]);
+      const displayAxis = axes[index].replace(/^C([12])([A-G])$/, (_, group, leaf) => `C${group}${leaf.toLowerCase()}`);
+      assert.equal(result.alerts.length, 1, mask);
+      assert.ok(result.alerts[0].note.startsWith(`${displayAxis} `), mask);
+      assert.deepEqual(Array.from(result.alerts[0].messages), [root, snapshots[index], aaPositionStop], mask);
+    }
+  }
+});
+
 function makeCsv(rows) {
   return [header, ...rows].join("\n");
 }
@@ -28,6 +217,181 @@ function makeCsv(rows) {
 function mockFile(name, text) {
   return { name, text: async () => text };
 }
+
+const cvDetail = "Error with Calibration verification of B2 (Node 3). Expected index position: 30130 ct. Measured: 30175 ct.";
+const cvMask = "Some axes did not pass calibration verification (0 = fail): 1|1111|1111|1111|1011";
+const cvController = "ACM Controller current state: INITIALIZE, new state: ERROR/INVALID, error type: CALIBRATION VERIFICATION FAILED";
+const cvStart = "Calibration verification routine started on elmos. Moving to safe HS...";
+const cvCompleted = "Calibration verification completed.";
+const cvInterlock = "IL_AA_ERROR became unsatisfied. Homing/Config/Calibration/Motor: failure. Motor status: success. Motor feedback: 1|1111|1111|1111|1111";
+
+test("AA CV groups a failed routine, decodes zero as B2 failure, and shows measured-minus-expected delta", async () => {
+  const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("cv.csv", aaCsv([
+    ["19.000", cvStart], ["27.169", cvDetail], ["28.976", cvCompleted],
+    ["28.990", cvMask], ["29.016", cvController], ["29.040", cvInterlock, "MCC"]
+  ]))]);
+  assert.equal(result.alerts.length, 1);
+  const alert = result.alerts[0];
+  assert.equal(alert.ruleLabel, "AA CV Fail");
+  assert.equal(alert.note, "B2 CV Fail");
+  assert.equal(alert.level, "warning");
+  assert.equal(alert.timestamp, "2026-05-14 12:31:27.169");
+  assert.deepEqual(Array.from(alert.messages), [cvDetail, cvMask, cvController, cvInterlock]);
+  const rendered = context.errorAnalyzerTestApi.highlightErrorAnalyzerMessage(cvDetail, alert);
+  assert.match(rendered, /evidence-label">B2<\/span>/);
+  assert.match(rendered, /evidence-label">30130 ct<\/span>/);
+  assert.match(rendered, /evidence-label">30175 ct<\/span>/);
+  assert.match(rendered, /Δ\(实测−期望\): \+45 ct/);
+  assert.match(context.errorAnalyzerTestApi.renderErrorAnalyzerNote(alert), /B2 Δ \+45 ct/);
+  const [preview, extra] = context.errorAnalyzerTestApi.renderErrorAnalyzerMessages(alert)
+    .split('<div class="error-analyzer-message-extra" hidden>');
+  assert.match(preview, /CALIBRATION VERIFICATION FAILED/);
+  assert.doesNotMatch(preview, /Motor feedback/);
+  assert.match(extra, /Motor feedback/);
+  assert.ok(!alert.endTimestamp); // No recovery or downtime inferred from completion.
+});
+
+test("AA CV pass, reset, and uninitialized CV Pass zero do not become failures", async () => {
+  const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("normal.csv", aaCsv([
+    ["19.000", cvStart], ["20.000", "Passed CV of C1A (Node 4). Expected HS: -22753 ct. Actual: -22753 ct. CV tol.: 600 ct."],
+    ["21.000", cvCompleted], ["22.000", "Reset: Calibration verification interrupted during motor extension"],
+    ["23.000", "ACM Status change. State: IDLE, error type:OK, CV Pass: 0", "TC_SERVICE"],
+    ["24.000", cvInterlock, "MCC"]
+  ]))]);
+  assert.equal(result.alerts.length, 0);
+});
+
+test("AA CV supports multiple failed axes and HS values with an explicit tolerance", async () => {
+  const leaf = "Failed CV of C1A (Node 4). Expected HS: -22753 ct. Actual: -23400 ct. CV tol.: 600 ct.";
+  const mask = cvMask.replace("1111|1011", "1111|0011"); // B2 and C1a fail.
+  const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("multi-cv.csv", aaCsv([
+    ["27.000", cvDetail], ["28.000", leaf], ["29.000", mask]
+  ]))]);
+  assert.equal(result.alerts.length, 1);
+  assert.equal(result.alerts[0].note, "B2 / C1a CV Fail");
+  const html = context.errorAnalyzerTestApi.highlightErrorAnalyzerMessage(leaf, result.alerts[0]);
+  assert.match(html, /Δ\(实测−期望\): -647 ct/);
+  assert.match(html, /CV tol\.: <span class="error-analyzer-evidence-label">600 ct/);
+  assert.match(context.errorAnalyzerTestApi.renderErrorAnalyzerNote(result.alerts[0]), /B2 Δ \+45 ct \/ C1a Δ -647 ct/);
+});
+
+test("AA CV pass-mask zero decodes every one of the 17 axes without borrowing fault-mask polarity", async () => {
+  const axes = ["A", "B1", "B2", ...[1, 2].flatMap((group) => [..."abcdefg"].map((leaf) => `C${group}${leaf}`))];
+  for (const [index, axis] of axes.entries()) {
+    const bits = "1".repeat(17).split("");
+    bits[16 - index] = "0";
+    const mask = `${bits[0]}|${bits.slice(1).join("").match(/.{4}/g).join("|")}`;
+    const message = cvMask.replace(/1\|[01|]+$/, mask);
+    const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("cv-axis.csv", aaCsv([["27.000", message]]))]);
+    assert.equal(result.alerts.length, 1, mask);
+    assert.equal(result.alerts[0].note, `${axis} CV Fail`, mask);
+    assert.doesNotMatch(context.errorAnalyzerTestApi.renderErrorAnalyzerNote(result.alerts[0]), /Δ/);
+  }
+});
+
+test("AA CV failure remains visible with only a detail, a mask, or controller failure", async () => {
+  for (const [message, note] of [[cvDetail, "B2 CV Fail"], [cvMask, "B2 CV Fail"], [cvController, "AA CV Fail"]]) {
+    const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("partial.csv", aaCsv([["27.000", message]]))]);
+    assert.equal(result.alerts.length, 1);
+    assert.equal(result.alerts[0].note, note);
+    assert.deepEqual(Array.from(result.alerts[0].messages), [message]);
+  }
+});
+
+test("AA CV repeated attempts stay separate even with missing start or summary messages", async () => {
+  for (const boundary of [[], [["28.000", cvStart]], [["28.000", "Reset: Calibration verification interrupted during motor extension"]]]) {
+    const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("retry.csv", aaCsv([
+      ["27.000", cvDetail], ...boundary, ["29.000", cvDetail.replace("30175", "30177")]
+    ]))]);
+    assert.equal(result.alerts.length, 2);
+  }
+});
+
+test("AA CV groups do not cross file, time, or source boundaries", async () => {
+  const api = context.errorAnalyzerTestApi;
+  const byFile = await api.parseErrorAnalyzerFiles([
+    mockFile("a.csv", aaCsv([["27.000", cvDetail]])), mockFile("b.csv", aaCsv([["28.000", cvMask]]))
+  ]);
+  assert.equal(byFile.alerts.length, 2);
+  const byTime = await api.parseErrorAnalyzerFiles([mockFile("late.csv", aaCsv([["10.000", cvDetail], ["50.000", cvMask]]))]);
+  assert.equal(byTime.alerts.length, 2);
+  const wrongSource = await api.parseErrorAnalyzerFiles([mockFile("wrong-source.csv", aaCsv([
+    ["27.000", cvDetail, "XYZ_SW"], ["28.000", cvMask, "TC_SERVICE"]
+  ]))]);
+  assert.equal(wrongSource.alerts.length, 0);
+});
+
+test("HALO split-date AA CV is equivalent to the same Bomgar failure", async () => {
+  const bomgar = aaCsv([["27.169", cvDetail], ["28.990", cvMask], ["29.016", cvController]]);
+  const halo = ["TC Date,TC Timestamp,Severity,Source,Subsystem,Category,MCC Date,MCC Timestamp,Message Text,Extra Text,Code Line",
+    ...[["27.169", cvDetail], ["28.990", cvMask], ["29.016", cvController]].map(([time, message]) =>
+      `2026-05-14,12:31:${time},INFO,ACM_SW,TEST,NO_ERROR,2000-01-01,00:00:00.000,"${message}",AA.cpp,`
+    )
+  ].join("\n");
+  const api = context.errorAnalyzerTestApi;
+  assert.deepEqual(await api.parseErrorAnalyzerFiles([mockFile("same.csv", halo)]),
+    await api.parseErrorAnalyzerFiles([mockFile("same.csv", bomgar)]));
+});
+
+test("HALO separate TC Date and TC Timestamp matches full datetimes across midnight and unordered rows", async () => {
+  const events = [
+    ["2026-11-06", "00:00:00.440", "Ordinary start", "TC_SERVICE"],
+    ["2026-11-07", "00:00:00.000", aaPositionStop, "MCC"],
+    ["2026-11-06", "23:59:59.100", "Position mismatch error: 0|0000|0000|0000|1000", "ACM_SW"],
+    ["2026-11-06", "23:59:59.200", "C1A (Node 4) target: -300 err.: -1101 curr.: -400", "ACM_SW"],
+    ["2026-11-07", "00:00:09.000", "ERROR-46040: Adaptive Aperture timeout error on pulse 1 [Interrupt]", "XYZ_SW"],
+    ["2026-11-07", "23:59:59.900", "Ordinary end", "TC_SERVICE"]
+  ];
+  const encode = (row) => row.map((value) => `"${String(value).replaceAll('"', '""')}"`).join(",");
+  const split = ["TC Date,TC Timestamp,Severity,Source,Subsystem,Category,MCC Date,MCC Timestamp,Message Text,Extra Text,Code Line,Order Index",
+    ...events.map(([date, time, message, source]) => encode([date, time, "INFO", source, "TEST", "NO_ERROR", "2000-01-01", "01:00:00.000", message, "AA.cpp", 42, 0]))
+  ].join("\n");
+  const full = ["TC Datetime,Severity,Source,Subsystem,Category,MCC Datetime,Message Text,Extra Text,Code Line",
+    ...events.map(([date, time, message, source]) => encode([`${date} ${time}`, "INFO", source, "TEST", "NO_ERROR", "2000-01-01 01:00:00.000", message, "AA.cpp", 42]))
+  ].join("\n");
+  const api = context.errorAnalyzerTestApi;
+  const actual = await api.parseErrorAnalyzerFiles([mockFile("HALO.csv", split)]);
+  const expected = await api.parseErrorAnalyzerFiles([mockFile("HALO.csv", full)]);
+  assert.deepEqual(actual, expected);
+  assert.equal(actual.alerts.length, 1);
+  assert.equal(actual.alerts[0].note, "C1a Pos Mismatch");
+  assert.equal(actual.alerts[0].messages.length, 4);
+  assert.equal(actual.alerts[0].extra, "AA.cpp: 42");
+  assert.equal(actual.timeRange.start, "2026-11-06 00:00:00.440");
+  assert.equal(actual.timeRange.end, "2026-11-07 23:59:59.900");
+});
+
+test("HALO split time supports reordered columns and keeps same clock times on different dates distinct", async () => {
+  const csv = [
+    "Message Text,MCC Date,TC Timestamp,Category,Source,TC Date,Severity",
+    `"${aaPositionStop}",2000-01-01,12:00:00.000,NO_ERROR,MCC,2026-11-06,INFO`,
+    `"${aaPositionStop}",2000-01-01,12:00:00.000,NO_ERROR,MCC,2026-11-07,INFO`
+  ].join("\n");
+  const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("reordered.csv", csv)]);
+  assert.deepEqual(Array.from(result.alerts, (alert) => alert.timestamp), [
+    "2026-11-06 12:00:00.000", "2026-11-07 12:00:00.000"
+  ]);
+});
+
+test("HALO TC Date does not get prepended to an already complete TC Timestamp", async () => {
+  const csv = [
+    "TC Date,TC Timestamp,Category,Message Text",
+    `2000-01-01,2026-11-06 12:00:00.000,NO_ERROR,"${aaPositionStop}"`
+  ].join("\n");
+  const result = await context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([mockFile("full.csv", csv)]);
+  assert.equal(result.alerts[0].timestamp, "2026-11-06 12:00:00.000");
+});
+
+test("time-only TC timestamps without TC Date report an error instead of borrowing MCC date", async () => {
+  for (const [headerText, row] of [
+    ["TC Timestamp,MCC Date,Category,Message Text", `12:00:00.000,2026-11-06,NO_ERROR,"${aaPositionStop}"`],
+    ["TC Date,TC Timestamp,Category,Message Text", `,12:00:00.000,NO_ERROR,"${aaPositionStop}"`]
+  ]) {
+    await assert.rejects(context.errorAnalyzerTestApi.parseErrorAnalyzerFiles([
+      mockFile("missing-date.csv", `${headerText}\n${row}`)
+    ]), /missing-date\.csv.*TC Date/);
+  }
+});
 
 test("parses headerless TCLogger rollover files without dropping their first row", async () => {
   const regularCsv = makeCsv([
