@@ -2210,6 +2210,7 @@ function renderErrorAnalyzer() {
   const visibleAlerts = filterErrorAnalyzerAlertsByLevel(analysis.alerts);
   const sortedAlerts = getSortedErrorAnalyzerAlerts(visibleAlerts);
   const sortMeta = getErrorAnalyzerSortMeta();
+  const dateSortMeta = getErrorAnalyzerDateSortMeta();
   const rowsHtml = sortedAlerts.length
     ? sortedAlerts.map((alert, index) => renderErrorAnalyzerRow(alert, index)).join("")
     : '<tr><td class="error-analyzer-filter-empty" colspan="6">当前筛选下没有事件。</td></tr>';
@@ -2220,7 +2221,14 @@ function renderErrorAnalyzer() {
         <thead>
           <tr>
             <th>#</th>
-            <th>Date</th>
+            <th class="error-analyzer-type-heading" aria-sort="${dateSortMeta.ariaSort}">
+              Date
+              <button id="errorAnalyzerDateSort" class="error-analyzer-sort-button ${dateSortMeta.className}" type="button"
+                aria-label="${dateSortMeta.label}" title="${dateSortMeta.label}">
+                <span class="error-analyzer-sort-caret caret-up" aria-hidden="true"></span>
+                <span class="error-analyzer-sort-caret caret-down" aria-hidden="true"></span>
+              </button>
+            </th>
             <th>Time</th>
             <th class="error-analyzer-type-heading" aria-sort="${sortMeta.ariaSort}">
               Type
@@ -2241,10 +2249,16 @@ function renderErrorAnalyzer() {
     </div>
   `;
 
+  document.getElementById("errorAnalyzerDateSort")?.addEventListener("click", () => {
+    errorAnalyzerState.sortMode = ["time", "date-asc"].includes(errorAnalyzerState.sortMode)
+      ? "date-desc" : "date-asc";
+    renderErrorAnalyzer();
+  });
+
   document.getElementById("errorAnalyzerTypeSort")?.addEventListener("click", () => {
     const modes = ["time", "type-asc", "type-desc"];
     const currentIndex = modes.indexOf(errorAnalyzerState.sortMode);
-    errorAnalyzerState.sortMode = modes[(currentIndex + 1) % modes.length];
+    errorAnalyzerState.sortMode = currentIndex < 0 ? "type-asc" : modes[(currentIndex + 1) % modes.length];
     renderErrorAnalyzer();
   });
 
@@ -2327,11 +2341,17 @@ function filterErrorAnalyzerAlertsByLevel(
   );
 }
 
-function getSortedErrorAnalyzerAlerts(alerts) {
+function getSortedErrorAnalyzerAlerts(alerts, sortMode = errorAnalyzerState.sortMode) {
   const sorted = Array.from(alerts || []);
-  const direction = errorAnalyzerState.sortMode === "type-desc" ? -1 : 1;
+  const direction = sortMode === "type-desc" ? -1 : 1;
   sorted.sort((left, right) => {
-    if (errorAnalyzerState.sortMode !== "time") {
+    if (sortMode === "date-asc" || sortMode === "date-desc") {
+      const dateOrder = splitErrorAnalyzerTimestamp(left.timestamp).date.localeCompare(
+        splitErrorAnalyzerTimestamp(right.timestamp).date
+      );
+      if (dateOrder) return dateOrder * (sortMode === "date-desc" ? -1 : 1);
+    }
+    if (sortMode === "type-asc" || sortMode === "type-desc") {
       const typeOrder = String(left.ruleLabel || "").localeCompare(String(right.ruleLabel || ""), undefined, {
         sensitivity: "base",
         numeric: true
@@ -2360,7 +2380,20 @@ function getErrorAnalyzerSortMeta() {
       label: "Type 倒序分组；组内按时间从早到晚"
     };
   }
-  return { className: "sort-neutral", ariaSort: "none", label: "当前按时间排序；点击后按 Type 分组" };
+  return { className: "sort-neutral", ariaSort: "none", label: "点击按 Type 分组；组内按时间从早到晚" };
+}
+
+function getErrorAnalyzerDateSortMeta() {
+  if (["time", "date-asc"].includes(errorAnalyzerState.sortMode)) {
+    return { className: "sort-ascending", ariaSort: "ascending",
+      label: "Date 正序：日期从旧到新，每日时间从早到晚；点击切换倒序" };
+  }
+  if (errorAnalyzerState.sortMode === "date-desc") {
+    return { className: "sort-descending", ariaSort: "descending",
+      label: "Date 倒序：日期从新到旧，每日时间从早到晚；点击切换正序" };
+  }
+  return { className: "sort-neutral", ariaSort: "none",
+    label: "点击按 Date 正序排序；每日时间从早到晚" };
 }
 
 function renderErrorAnalyzerRow(alert, index) {

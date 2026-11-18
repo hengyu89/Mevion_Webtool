@@ -15,11 +15,40 @@ const context = vm.createContext({
   window: {}
 });
 vm.runInContext(
-  `${interlockCatalogSource}\n${analyzerSource}\nglobalThis.errorAnalyzerTestApi = { parseErrorAnalyzerFiles, highlightErrorAnalyzerMessage, filterErrorAnalyzerAlertsByLevel, getErrorAnalyzerLevelStatistics, getErrorAnalyzerNoteSummary, renderErrorAnalyzerNote, renderErrorAnalyzerMessages, formatErrorAnalyzerTimeRange };`,
+  `${interlockCatalogSource}\n${analyzerSource}\nglobalThis.errorAnalyzerTestApi = { parseErrorAnalyzerFiles, highlightErrorAnalyzerMessage, filterErrorAnalyzerAlertsByLevel, getErrorAnalyzerLevelStatistics, getErrorAnalyzerNoteSummary, renderErrorAnalyzerNote, renderErrorAnalyzerMessages, formatErrorAnalyzerTimeRange, getSortedErrorAnalyzerAlerts };`,
   context
 );
 
 const header = "TC Timestamp,Severity,Source,Subsystem,Category,UTC Timestamp,Message Text,Extra Text";
+
+test("Date sorting reverses calendar days while always keeping each day's events earliest first", () => {
+  const alerts = [
+    { id: "new-late", timestamp: "2026-11-18 16:00:00.000", ruleLabel: "A" },
+    { id: "old-late", timestamp: "2025-12-31 23:59:59.000", endTimestamp: "2026-01-01 01:00:00.000", ruleLabel: "B" },
+    { id: "mid-late", timestamp: "2026-01-01 16:00:00.000", ruleLabel: "A" },
+    { id: "new-early", timestamp: "2026-11-18 08:00:00.000", ruleLabel: "B" },
+    { id: "mid-early", timestamp: "2026-01-01 00:00:00.001", ruleLabel: "B" },
+    { id: "old-early", timestamp: "2025-12-31 08:00:00.000", ruleLabel: "A" }
+  ];
+  const original = alerts.slice();
+  const ids = (mode) => Array.from(context.errorAnalyzerTestApi.getSortedErrorAnalyzerAlerts(alerts, mode), a => a.id);
+  assert.deepEqual(ids("date-asc"), ["old-early", "old-late", "mid-early", "mid-late", "new-early", "new-late"]);
+  assert.deepEqual(ids("date-desc"), ["new-early", "new-late", "mid-early", "mid-late", "old-early", "old-late"]);
+  assert.deepEqual(ids("time"), ids("date-asc"));
+  assert.deepEqual(alerts, original);
+});
+
+test("Type grouping still sorts each type chronologically after adding Date modes", () => {
+  const alerts = [
+    { timestamp: "2026-11-18 16:00:00.000", ruleLabel: "A" },
+    { timestamp: "2026-11-17 16:00:00.000", ruleLabel: "B" },
+    { timestamp: "2026-11-17 08:00:00.000", ruleLabel: "A" },
+    { timestamp: "2026-11-18 08:00:00.000", ruleLabel: "B" }
+  ];
+  for (const [mode, expected] of [["type-asc", [2, 0, 1, 3]], ["type-desc", [1, 3, 2, 0]]]) {
+    assert.deepEqual(Array.from(context.errorAnalyzerTestApi.getSortedErrorAnalyzerAlerts(alerts, mode)), expected.map(i => alerts[i]));
+  }
+});
 
 function aaCsv(events) {
   return makeCsv(events.map(([time, message, source = "ACM_SW"]) =>
