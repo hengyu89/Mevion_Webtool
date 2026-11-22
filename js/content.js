@@ -1,6 +1,38 @@
 /* global pageContent, setPage */
 
 const pageDomCache = new Map();
+const HOME_TC_LOG_SITE_KEY = "mevion.home.tcLogSite";
+let homeTcLogSite;
+
+function getHomeTcLogSite(sitePaths) {
+  if (homeTcLogSite === undefined) {
+    try {
+      homeTcLogSite = window.localStorage.getItem(HOME_TC_LOG_SITE_KEY) || "Tongji";
+    } catch (error) {
+      homeTcLogSite = "Tongji";
+    }
+  }
+  return Object.hasOwn(sitePaths, homeTcLogSite) ? homeTcLogSite : "Tongji";
+}
+
+function selectHomeTcLogSite(select) {
+  const option = select.selectedOptions[0];
+  if (!option?.dataset.sitePath) return;
+  homeTcLogSite = option.value;
+  const row = select.closest(".copy-list-row");
+  const value = row.querySelector(".copy-list-value");
+  value.textContent = option.dataset.sitePath;
+  value.title = option.dataset.sitePath;
+  const button = row.querySelector(".copy-value-btn");
+  button.classList.remove("copied", "copy-failed");
+  button.title = "复制";
+  button.querySelector("span").textContent = "⧉";
+  try {
+    window.localStorage.setItem(HOME_TC_LOG_SITE_KEY, homeTcLogSite);
+  } catch (error) {
+    // Still switch paths for this session when browser storage is unavailable.
+  }
+}
 
 function buildToolDirectoryButtonHtml(item) {
   const tone = String(item.tone || "default").replace(/[^a-z0-9-]/gi, "");
@@ -16,21 +48,28 @@ function buildToolDirectoryButtonHtml(item) {
 }
 
 function buildCopyListHtml(items) {
+  const hasSiteSelector = (items || []).some((item) => item.sitePaths);
   return `
     <div class="copy-list-scroll">
-      <div class="copy-list">
-        ${(items || []).map((item) => `
+      <div class="copy-list${hasSiteSelector ? " copy-list-with-site" : ""}">
+        ${(items || []).map((item) => {
+          const selectedSite = item.sitePaths ? getHomeTcLogSite(item.sitePaths) : "";
+          const value = selectedSite ? item.sitePaths[selectedSite] : item.value;
+          return `
           <div class="copy-list-row">
             <span class="copy-list-label">${item.label}</span>
-            <code class="copy-list-value" title="${item.value}">${item.value}</code>
+            <code class="copy-list-value" title="${value}">${value}</code>
             <button
               class="copy-value-btn"
               type="button"
               title="复制"
               aria-label="复制 ${item.label}"
             ><span aria-hidden="true">⧉</span></button>
+            ${item.sitePaths ? `<select class="tc-log-site-select" data-tc-log-site aria-label="新 TC Logs 现场" title="选择现场，自动记住最后一次选择">
+              ${Object.entries(item.sitePaths).map(([site, path]) => `<option value="${site}" data-site-path="${path}"${site === selectedSite ? " selected" : ""}>${site}</option>`).join("")}
+            </select>` : hasSiteSelector ? '<span aria-hidden="true"></span>' : ""}
           </div>
-        `).join("")}
+        `; }).join("")}
       </div>
     </div>
   `;
@@ -244,6 +283,9 @@ function renderMainContent(pageId) {
 }
 
 function bindMainContentNavigation(mainContent) {
+  mainContent.querySelectorAll("[data-tc-log-site]").forEach((select) => {
+    select.addEventListener("change", () => selectHomeTcLogSite(select));
+  });
   mainContent.querySelectorAll("[data-page-id]").forEach((item) => {
     item.addEventListener("click", () => {
       if (typeof setPage === "function") {

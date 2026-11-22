@@ -501,6 +501,20 @@
   display: contents;
 }
 
+.copy-list-with-site {
+  grid-template-columns: max-content max-content 24px max-content;
+}
+
+.tc-log-site-select {
+  min-width: 76px;
+  height: 24px;
+  padding: 1px 4px;
+  border: 1px solid #aaa;
+  background: #eee;
+  color: #222;
+  font-size: 12px;
+}
+
 .copy-list-label {
   padding: 2px 0;
   color: #222;

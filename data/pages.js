@@ -33,11 +33,16 @@ const pageContent = {
     },
     sections: [
       {
-        title: "更新内容 v.2.1.3 — 2026/11/12",
+        title: "更新内容 v.2.1.4 — 2026/11/22",
         type: "text",
         content:
-          "1. 兼容 HALO Logs；<br>2. 优化 AA 相关报错的检测与信息摘取，包括 CV。",
+          "1. 首页新 TC Logs 路径支持 Tongji、CUCH、CJFH 现场切换，默认 Tongji，并记住当前浏览器最后选择的现场；<br>2. 更新 Tongji 新 TC Logs 路径至 2.9.1R7，复制按钮随现场选择同步切换。",
         history: [
+          {
+            version: "v2.1.3",
+            date: "2026/11/12",
+            content: "1. 兼容 HALO Logs；<br>2. 优化 AA 相关报错的检测与信息摘取，包括 CV。"
+          },
           {
             version: "v2.1.2",
             date: "2026/8/31",
@@ -146,7 +151,12 @@ const pageContent = {
             items: [
               {
                 label: "新 TC Logs",
-                value: "/opt/mevion/apps/2.9.1R5_PRODUCTION/logs/"
+                value: "/opt/mevion/apps/2.9.1R7_PRODUCTION/logs/",
+                sitePaths: {
+                  Tongji: "/opt/mevion/apps/2.9.1R7_PRODUCTION/logs/",
+                  CUCH: "/opt/mevion/apps/2.9.1R5_PRODUCTION/logs/",
+                  CJFH: "/opt/mevion/apps/2.8.2R8_PRODUCTION/logs/"
+                }
               },
               {
                 label: "旧 TC Logs",
