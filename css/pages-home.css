@@ -267,15 +267,12 @@
 
 .tool-directory-section {
   padding: 18px 10px 10px;
+  container-type: inline-size;
 }
 
 .tool-directory-grid {
   display: grid;
-  grid-template-columns: 330px 300px 220px;
   gap: 12px;
-  width: max-content;
-  max-width: 100%;
-  align-items: start;
 }
 
 .tool-directory-column {
@@ -300,9 +297,9 @@
   font-weight: 800;
 }
 
-.tool-directory-column-body,
 .tool-directory-list {
   display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -416,28 +413,6 @@
 .tool-directory-tone-no-scanning {
   --tool-accent: #346f78;
   --tool-accent-bg: #dcebed;
-}
-
-.tool-directory-group {
-  position: relative;
-  margin-top: 6px;
-  padding: 16px 8px 8px;
-  border: 1px solid #aaa;
-  box-shadow:
-    inset 1px 1px 0 #fff,
-    inset -1px -1px 0 #c6c6c6;
-}
-
-.tool-directory-group-title {
-  position: absolute;
-  top: -8px;
-  left: 8px;
-  margin: 0;
-  padding: 0 5px;
-  background: var(--panel);
-  font-size: 12px;
-  line-height: 1.2;
-  font-weight: 800;
 }
 
 .tool-directory-empty {
@@ -587,16 +562,16 @@
   font-weight: 800;
 }
 
-@media (max-width: 900px) {
-  .tool-directory-grid {
-    grid-template-columns: minmax(240px, 1fr);
-    width: 100%;
+@container (max-width: 620px) {
+  .tool-directory-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
 
-  .tool-directory-empty {
-    min-height: 32px;
+@container (max-width: 400px) {
+  .tool-directory-list {
+    grid-template-columns: minmax(0, 1fr);
   }
-
 }
 
 @media (max-width: 1500px) {

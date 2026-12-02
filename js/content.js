@@ -19,19 +19,38 @@ function selectHomeTcLogSite(select) {
   const option = select.selectedOptions[0];
   if (!option?.dataset.sitePath) return;
   homeTcLogSite = option.value;
-  const row = select.closest(".copy-list-row");
-  const value = row.querySelector(".copy-list-value");
-  value.textContent = option.dataset.sitePath;
-  value.title = option.dataset.sitePath;
-  const button = row.querySelector(".copy-value-btn");
-  button.classList.remove("copied", "copy-failed");
-  button.title = "复制";
-  button.querySelector("span").textContent = "⧉";
+  updateTcLogSitePath(select, option.dataset.sitePath);
+  pageDomCache.forEach(page => {
+    page.querySelectorAll("[data-tc-log-site]").forEach(control => {
+      if (control === select) return;
+      control.value = homeTcLogSite;
+      const path = control.selectedOptions[0]?.dataset.sitePath;
+      if (path) updateTcLogSitePath(control, path);
+    });
+  });
   try {
     window.localStorage.setItem(HOME_TC_LOG_SITE_KEY, homeTcLogSite);
   } catch (error) {
     // Still switch paths for this session when browser storage is unavailable.
   }
+}
+
+function updateTcLogSitePath(select, path) {
+  const row = select.closest(".copy-list-row, .daily-readings-path-item");
+  const value = row.querySelector(".copy-list-value");
+  value.textContent = path;
+  value.title = path;
+  const button = row.querySelector(".copy-value-btn");
+  if (!button) return;
+  button.classList.remove("copied", "copy-failed");
+  button.title = "复制";
+  button.querySelector("span").textContent = "⧉";
+}
+
+function buildTcLogSiteSelectHtml(sitePaths, selectedSite) {
+  return `<select class="tc-log-site-select" data-tc-log-site aria-label="新 TC Logs 现场" title="选择现场，自动记住最后一次选择">
+    ${Object.entries(sitePaths).map(([site, path]) => `<option value="${site}" data-site-path="${path}"${site === selectedSite ? " selected" : ""}>${site}</option>`).join("")}
+  </select>`;
 }
 
 function buildToolDirectoryButtonHtml(item) {
@@ -65,9 +84,7 @@ function buildCopyListHtml(items) {
               title="复制"
               aria-label="复制 ${item.label}"
             ><span aria-hidden="true">⧉</span></button>
-            ${item.sitePaths ? `<select class="tc-log-site-select" data-tc-log-site aria-label="新 TC Logs 现场" title="选择现场，自动记住最后一次选择">
-              ${Object.entries(item.sitePaths).map(([site, path]) => `<option value="${site}" data-site-path="${path}"${site === selectedSite ? " selected" : ""}>${site}</option>`).join("")}
-            </select>` : hasSiteSelector ? '<span aria-hidden="true"></span>' : ""}
+            ${item.sitePaths ? buildTcLogSiteSelectHtml(item.sitePaths, selectedSite) : hasSiteSelector ? '<span aria-hidden="true"></span>' : ""}
           </div>
         `; }).join("")}
       </div>
@@ -127,7 +144,10 @@ function buildMainContentHtml(pageId) {
         <div class="hero-tag">${page.hero.tag || ""}</div>
         <div class="hero-title-row">
           <div class="hero-title">${page.hero.title || ""}</div>
-          ${toolSwitcherHtml}
+          ${pageId === "tool-daily-trends" ? `<select class="automatic-mode-select" data-automatic-mode aria-label="Automatic 数据来源">
+            <option value="folder">文件夹模式</option>
+            <option value="service">Service Log 模式</option>
+          </select>` : toolSwitcherHtml}
         </div>
         <div class="hero-desc">${page.hero.desc || ""}</div>
       </div>
@@ -186,24 +206,13 @@ function buildMainContentHtml(pageId) {
           <h2 class="section-title">${section.title}</h2>
           <div class="tool-directory-grid">
             ${(section.columns || []).map((column) => {
-              const directItems = (column.items || []).map(buildToolDirectoryButtonHtml).join("");
-              const groups = (column.groups || []).map((group) => `
-                <div class="tool-directory-group">
-                  <h4 class="tool-directory-group-title">${group.title}</h4>
-                  <div class="tool-directory-list">
-                    ${(group.items || []).map(buildToolDirectoryButtonHtml).join("")}
-                  </div>
-                </div>
-              `).join("");
+              const items = (column.items || []).map(buildToolDirectoryButtonHtml).join("");
 
               return `
                 <div class="tool-directory-column">
                   <h3 class="tool-directory-column-title">${column.title}</h3>
-                  <div class="tool-directory-column-body">
-                    ${directItems ? `<div class="tool-directory-list">${directItems}</div>` : ""}
-                    ${groups}
-                    ${!directItems && !groups ? '<div class="tool-directory-empty" aria-hidden="true"></div>' : ""}
-                  </div>
+                  ${items ? `<div class="tool-directory-list">${items}</div>` :
+                    '<div class="tool-directory-empty" aria-hidden="true"></div>'}
                 </div>
               `;
             }).join("")}
@@ -251,6 +260,7 @@ function buildMainContentHtml(pageId) {
 }
 
 function buildToolStatusSwitcherHtml(pageId) {
+  if (pageId === "tool-daily-trends") return "";
   if (pageId !== "tools" && !String(pageId || "").startsWith("tool-")) return "";
   if (!window.ToolStatusRegistry || typeof window.ToolStatusRegistry.renderSwitcherHtml !== "function") return "";
   return window.ToolStatusRegistry.renderSwitcherHtml(pageId);

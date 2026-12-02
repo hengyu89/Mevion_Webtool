@@ -33,8 +33,9 @@
 .daily-readings-path-item {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
-  white-space: nowrap;
+  min-width: 0;
 }
 
 .daily-readings-path-item b {
@@ -45,6 +46,8 @@
   color: #333;
   font-family: Consolas, "Courier New", monospace;
   font-size: 10px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .daily-readings-path-copy {

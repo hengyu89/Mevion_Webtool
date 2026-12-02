@@ -1,4 +1,4 @@
-/* global copyPlainText */
+/* global copyPlainText, tcLogSitePaths, getHomeTcLogSite, buildTcLogSiteSelectHtml, selectHomeTcLogSite */
 
 const dailyReadingsState = {
   snapshots: [],
@@ -7,7 +7,6 @@ const dailyReadingsState = {
 };
 
 const DAILY_READING_LOG_PATHS = Object.freeze([
-  { label: "新 TC Logs", value: "/opt/mevion/apps/2.9.1R5_PRODUCTION/logs/" },
   { label: "旧 TC Logs", value: "/backup_logs/MAIN/" },
   { label: "Service Log", value: "/backup_logs/SERVICE_PM/" }
 ]);
@@ -44,6 +43,11 @@ function initDailyReadingsToolPage() {
   dailyReadingsState.snapshots = [];
   dailyReadingsState.selectedDate = "";
   dailyReadingsState.sourceKind = "";
+  const selectedSite = getHomeTcLogSite(tcLogSitePaths);
+  const logPaths = [
+    { label: "新 TC Logs", value: tcLogSitePaths[selectedSite], sitePaths: tcLogSitePaths },
+    ...DAILY_READING_LOG_PATHS
+  ];
 
   root.innerHTML = `
     <div class="tool-block daily-readings-tool">
@@ -54,11 +58,12 @@ function initDailyReadingsToolPage() {
       </div>
       <div class="daily-readings-path-bar" aria-label="日志路径">
         <strong>日志路径</strong>
-        ${DAILY_READING_LOG_PATHS.map((item) => `
+        ${logPaths.map((item) => `
           <span class="daily-readings-path-item">
             <b>${item.label}</b>
-            <code>${item.value}</code>
-            <button class="daily-reading-copy daily-readings-path-copy" type="button" data-log-path="${item.value}" title="复制 ${item.label} 路径" aria-label="复制 ${item.label} 路径">⧉</button>
+            <code class="copy-list-value" title="${item.value}">${item.value}</code>
+            <button class="daily-reading-copy daily-readings-path-copy" type="button" title="复制 ${item.label} 路径" aria-label="复制 ${item.label} 路径">⧉</button>
+            ${item.sitePaths ? buildTcLogSiteSelectHtml(item.sitePaths, selectedSite) : ""}
           </span>
         `).join("")}
       </div>
@@ -68,6 +73,8 @@ function initDailyReadingsToolPage() {
   `;
 
   bindDailyReadingsEvents();
+  const siteSelect = root.querySelector("[data-tc-log-site]");
+  siteSelect.addEventListener("change", () => selectHomeTcLogSite(siteSelect));
 }
 
 function bindDailyReadingsEvents() {
@@ -158,7 +165,7 @@ function bindDailyReadingsEvents() {
 
   window.activateDailyReadingsToolPage = loadSharedFilesIfNeeded;
   document.querySelectorAll(".daily-readings-path-copy").forEach((button) => {
-    button.addEventListener("click", () => indicateDailyReadingsCopy(button, button.dataset.logPath || ""));
+    button.addEventListener("click", () => indicateDailyReadingsCopy(button, button.previousElementSibling.textContent));
   });
   dropZone.addEventListener("click", () => fileInput.click());
   fileInput.addEventListener("change", (event) => setFiles(event.target.files));
@@ -194,14 +201,14 @@ async function parseDailyReadingsFiles(files, onProgress) {
     .sort((left, right) => left.date.localeCompare(right.date));
 }
 
-async function parseDailyReadingsFile(file, snapshotsByDate) {
+async function parseDailyReadingsFile(file, snapshotsByDate, fields = DAILY_READING_FIELDS, candidate = DAILY_READING_CANDIDATE_RE) {
   let indexes = null;
   await window.CsvUtils.readFileRecords(file, (line) => {
-    indexes = parseDailyReadingsRecord(line, indexes, snapshotsByDate, file.name);
+    indexes = parseDailyReadingsRecord(line, indexes, snapshotsByDate, file.name, fields, candidate);
   });
 }
 
-function parseDailyReadingsRecord(line, indexes, snapshotsByDate, sourceFileName) {
+function parseDailyReadingsRecord(line, indexes, snapshotsByDate, sourceFileName, fields, candidate) {
   if (!line) return indexes;
   if (!indexes) {
     const columns = window.CsvUtils.parseRecord(line.replace(/^\uFEFF/, ""));
@@ -210,14 +217,18 @@ function parseDailyReadingsRecord(line, indexes, snapshotsByDate, sourceFileName
     const names = columns.map((value) => String(value || "").trim());
     indexes = {
       ...header.indexes,
+      date: header.isData ? -1 : names.indexOf("TC Date"),
       category: header.isData ? 4 : names.indexOf("Category")
     };
     if (!header.isData) return indexes;
   }
 
-  if (!DAILY_READING_CANDIDATE_RE.test(line)) return indexes;
+  if (!candidate.test(line)) return indexes;
   const columns = window.CsvUtils.parseRecord(line);
-  const timestamp = String(columns[indexes.timestamp] || "").trim();
+  let timestamp = String(columns[indexes.timestamp] || "").trim();
+  if (indexes.date >= 0 && /^\d{2}:\d{2}:\d{2}/.test(timestamp)) {
+    timestamp = `${String(columns[indexes.date] || "").trim()} ${timestamp}`;
+  }
   const source = String(columns[indexes.source] || "").trim();
   const category = String(columns[indexes.category] || "").trim();
   const message = String(columns[indexes.message] || "").trim();
@@ -237,7 +248,7 @@ function parseDailyReadingsRecord(line, indexes, snapshotsByDate, sourceFileName
     return indexes;
   }
 
-  for (const field of DAILY_READING_FIELDS) {
+  for (const field of fields) {
     const match = message.match(field.pattern);
     if (!match) continue;
     const rawValue = Number(match[1]);

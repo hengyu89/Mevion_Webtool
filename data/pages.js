@@ -11,7 +11,8 @@ const menuData = [
       { id: "tool-tc-shift", title: "SM Layer Shift" },
       { id: "tool-patient-counter", title: "Patient Counter" },
       { id: "tool-tic-monitor", title: "TIC Temp & Pressure" },
-      { id: "tool-daily-readings", title: "Daily Readings" }
+      { id: "tool-daily-readings", title: "Daily Readings" },
+      { id: "tool-daily-trends", title: "Automatic" }
     ]
   },
   {
@@ -24,6 +25,13 @@ const menuData = [
   }
 ];
 
+const automaticDescription = "选择存储 TC Logs 文件夹，自动生成图表";
+const tcLogSitePaths = Object.freeze({
+  Tongji: "/opt/mevion/apps/2.9.1R7_PRODUCTION/logs/",
+  CUCH: "/opt/mevion/apps/2.9.1R5_PRODUCTION/logs/",
+  CJFH: "/opt/mevion/apps/2.8.2R8_PRODUCTION/logs/"
+});
+
 const pageContent = {
   home: {
     hero: {
@@ -33,11 +41,17 @@ const pageContent = {
     },
     sections: [
       {
-        title: "更新内容 v.2.1.4 — 2026/11/22",
+        title: "更新内容 v.2.2.1 — 2026/12/2",
         type: "text",
         content:
-          "1. 首页新 TC Logs 路径支持 Tongji、CUCH、CJFH 现场切换，默认 Tongji，并记住当前浏览器最后选择的现场；<br>2. 更新 Tongji 新 TC Logs 路径至 2.9.1R7，复制按钮随现场选择同步切换。",
+          "1. 新增自动化工具「Automatic」，可查看每日 05:00 点检数据和趋势图。<br>2. Automatic 支持两种导入方式：选择本机的 TC Logs 文件夹，或直接导入一份 Service Log CSV。",
         history: [
+          {
+            version: "v2.1.4",
+            date: "2026/11/22",
+            content:
+              "1. 首页新 TC Logs 路径支持 Tongji、CUCH、CJFH 现场切换，默认 Tongji，并记住当前浏览器最后选择的现场；<br>2. 更新 Tongji 新 TC Logs 路径至 2.9.1R7，复制按钮随现场选择同步切换。"
+          },
           {
             version: "v2.1.3",
             date: "2026/11/12",
@@ -104,35 +118,32 @@ const pageContent = {
                 pageId: "tool-daily-readings",
                 icon: "5 am",
                 tone: "readings"
+              },
+              {
+                label: "Automatic",
+                desc: automaticDescription,
+                pageId: "tool-daily-trends",
+                icon: "↗",
+                tone: "readings"
               }
             ]
           },
           {
             title: "Daily",
-            groups: [
+            items: [
               {
-                title: "TIC Sweep",
-                items: [
-                  {
-                    label: "TIC Sweep Analyzer",
-                    desc: "TIC Sweep 可视化分析",
-                    pageId: "daily-tic-sweep",
-                    icon: "∿",
-                    tone: "daily"
-                  }
-                ]
+                label: "TIC Sweep Analyzer",
+                desc: "TIC Sweep 可视化分析",
+                pageId: "daily-tic-sweep",
+                icon: "∿",
+                tone: "daily"
               },
               {
-                title: "No Scanning",
-                items: [
-                  {
-                    label: "No Scanning Analyzer",
-                    desc: "Position 与 Sigma 趋势分析",
-                    pageId: "daily-no-scanning",
-                    icon: "◎",
-                    tone: "no-scanning"
-                  }
-                ]
+                label: "No Scanning Analyzer",
+                desc: "Position 与 Sigma 趋势分析",
+                pageId: "daily-no-scanning",
+                icon: "◎",
+                tone: "no-scanning"
               }
             ]
           },
@@ -151,12 +162,7 @@ const pageContent = {
             items: [
               {
                 label: "新 TC Logs",
-                value: "/opt/mevion/apps/2.9.1R7_PRODUCTION/logs/",
-                sitePaths: {
-                  Tongji: "/opt/mevion/apps/2.9.1R7_PRODUCTION/logs/",
-                  CUCH: "/opt/mevion/apps/2.9.1R5_PRODUCTION/logs/",
-                  CJFH: "/opt/mevion/apps/2.8.2R8_PRODUCTION/logs/"
-                }
+                sitePaths: tcLogSitePaths
               },
               {
                 label: "旧 TC Logs",
@@ -238,6 +244,11 @@ const pageContent = {
             label: "Daily Readings",
             desc: "提取 05:00 设备点检数据",
             pageId: "tool-daily-readings"
+          },
+          {
+            label: "Automatic",
+            desc: automaticDescription,
+            pageId: "tool-daily-trends"
           }
         ]
       }
@@ -376,6 +387,16 @@ const pageContent = {
         customId: "ticMonitorToolRoot"
       }
     ],
+    side: []
+  },
+
+  "tool-daily-trends": {
+    hero: {
+      tag: "",
+      title: "Automatic",
+      desc: "查看每日 05:00 点检数据和趋势图。"
+    },
+    sections: [{ title: "工具区", type: "custom", customId: "dailyTrendsToolRoot" }],
     side: []
   },
 

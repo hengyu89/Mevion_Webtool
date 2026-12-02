@@ -1,10 +1,32 @@
 # Mevion Webtool 交接说明
 
-更新日期：2026-11-22
+更新日期：2026-12-02
 项目目录：`C:\Ddrive\Code\Mevion_Webtool`  
-当前版本：`v2.1.4`
+当前版本：`v2.2.1`
 当前分支：`main`  
-当前状态：按用户要求发布内容版本 v2.1.4（2026/11/22），首页新 TC Logs 支持现场选择和本地记忆，路径复制同步选择。已完成的 AA、RS、HALO 及日期排序功能保留。下方旧版本仅为开发过程记录，当前版本以本页顶部为准。当前修改尚未提交 Git或发布到 GitHub Pages；167/167 项自动测试通过。
+当前状态：v2.2.1 已在本地实现 Automatic 双模式，以及首页与 Daily Readings 的现场路径同步。离线包已重建，工作区改动尚未提交或发布到 GitHub Pages。
+
+## v2.2.1 当前实现（2026-12-02）
+
+- **Automatic** 标题右侧可切换「文件夹模式」和「Service Log 模式」。文件夹模式在工具区显示文件夹名称和更换路径、更新数据、清空数据三个按钮。浏览器提供的是授权文件夹名称。「清空数据」使用淡红色，仅清除文件夹模式的结果和浏览器缓存。
+- 文件夹模式优先扫描近期日志，默认显示截至最新点检日的最近 30 天。支持目录授权时，IndexedDB 数据库 `mevion-daily-trends` 的 `folders` 存储区以 `selected-folder` 保存文件夹句柄和最近修改的至多 1,200 份文件摘要，缓存结构版本为 2。切换模式后仍可使用原缓存。浏览器不支持目录授权时，可临时导入文件夹。
+- Service Log 模式支持点击或拖入一份 CSV，默认显示全部日期，导入结果保存在当前页面会话。两种模式共用每日 05:00 `SERVICE_PM` 解析、13 张趋势图和每日数值表，各自记住当前日期筛选。数值表横向滚动时固定日期列。
+- Daily Readings 和首页的「新 TC Logs」共用 Tongji、CUCH、CJFH 路径配置和 `localStorage` 键 `mevion.home.tcLogSite`。切换同步更新两处的显示及复制内容，默认 Tongji。首页常用工具分组纵向排列，宽屏 TC Logs 工具每行三个，Daily 卡片沿用相同宽度。Automatic 的文件夹入口在工具页内。
+- `npm run check` 通过 lint 和 175 项测试。浏览器验证了两处现场选择及复制、CSV 点击和拖放导入、日期列冻结、模式切换及刷新后的文件夹缓存命中。真实 Tongji Service Log 样本解析出 2023-09-06 至 2026-12-02 的 1,170 个点检日，79 个指标中有 78 个读到数值，Load Cell 3 全程为 `OFFLINE`。
+- 当前离线包为 `downloads/TJH_Tool_v2.2.1_解压后使用.zip`，已核对包内更新文件与工作区一致。原始日志留在本机，离线包中无 CSV。下方带日期的旧版本记录保留当时的实现和验证状态。
+
+## Automatic 工具界面（2026-11-25）
+
+- Daily Trends 更名为 Automatic。首页与工具页的标题框共用原 IndexedDB 记录。首页可选择/更换文件夹，进入 Automatic 才扫描。工具页同一行提供更换路径、扫描更新和清除缓存。显示授权句柄提供的文件夹名称，浏览器不提供完整磁盘路径。
+- 从 TCLogger 文件名识别现场与设备编号，同日期的数据按设备合并。缺少编号的 HALO 归在单独一组，避免补到已知设备。15 项指标一次显示在 9 张按单位分组的图上，鼠标指向图表可查看日期和数值，保留日期筛选与每日数值表。
+- 移除 index.html 的 DOCTYPE 前误入字符。浏览器端使用合成的 Tongji/0013 和 CUCH/0021 日志及模拟的目录授权与存储，核对首页和工具页路径同步、九张图、设备切换及重复扫描缓存。正式首页正常打开。本地授权仍沿用原功能，测试夹具不进入离线包。
+
+## Daily Trends 本地文件夹试用（2026-11-25）
+
+- 首页及 TC Logs 菜单加入 Daily Trends。首次只读授权本地文件夹，获得授权时进入工具自动扫描文件夹顶层 CSV。权限过期时可查看已保存的点检结果，点击「扫描更新」可重新授权。无目录授权 API 时支持临时选文件夹导入。
+- IndexedDB 保存授权句柄和至多 1200 份 CSV 的摘要。摘要只有文件名、大小、修改时间、日期、05:00 点检标记和数值。扫描通过文件名、大小及修改时间判定缓存命中。变化或新增文件重新解析，移除文件不计入新扫描。提供清除选定文件夹与缓存入口。
+- 复用 Daily Readings 的 15 项点检指标、无表头 rollover 与 HALO 分列支持。分片在确认当日 05:00 点检标记后合并。图表默认显示截至最新点检日的 30 个日历日，可切换全部日期，缺测处断线。
+- 18 份真实日志约 402 MB，得到 7 个点检日，与 Daily Readings 结果一致。摘要约 5 KB，第二次扫描命中 18 份缓存，CSV 内容读取次数为零。169 项自动测试通过。目录权限与实际网页显示尚未在浏览器内验证。版本保持 v2.1.4，已更新离线包。
 
 ## 首页现场路径选择 v2.1.4（2026-11-22）
 
@@ -142,9 +164,9 @@
 这是给现场工程师使用的内部离线网页工具，主要分析 TCLogger 和 Daily Treatment Record。
 
 - 纯前端静态网页，不需要服务器。
-- 数据只在浏览器本机处理，不上传、不留存。
+- 日志在浏览器本机处理。Automatic 文件夹模式在浏览器保存目录授权句柄和解析摘要。
 - `index.html` 是主入口；同事可直接双击 `双击打开工具.html`。
-- 离线分发包：`downloads/TJH_Tool_v2.1.2_解压后使用.zip`。
+- 离线分发包：`downloads/TJH_Tool_v2.2.1_解压后使用.zip`。
 - 工具是辅助分析用途，正式判断仍以公司系统、文档和流程为准。
 
 ## 2. 当前已有工具
@@ -155,6 +177,8 @@
 - **SM Layer Shift**：Layer Shift、Offset 计算与可视化。
 - **Patient Counter**：查看当天已治疗人数。
 - **TIC Temp & Pressure**：绘制 TICs 温度、气压趋势。
+- **Daily Readings**：从 TCLogger、HALO 或 Service Log 提取每日 05:00 点检数据。
+- **Automatic**：从本地 TC Logs 文件夹或单份 Service Log CSV 生成每日点检趋势和数值表。
 
 ### Daily
 
@@ -167,13 +191,17 @@
 
 - `index.html`：页面入口、CSS/JS 引用和下载链接。
 - `data/pages.js`：菜单、首页文字和各工具页面定义。
+- `js/content.js`：主页渲染、现场选择与复制、Automatic 模式选择框。现场路径配置 `tcLogSitePaths` 位于 `data/pages.js`。
 - `data/interlocks.js`：37022R13 联锁名称及 SAF19-JA4 描述。
 - `js/page-modules/error-analyzer-tool.js`：Error Analyzer 的主要识别、合并、折叠和渲染逻辑。
 - `js/page-modules/no-scanning-tool.js`：No Scanning 解析、平均值和图表。
+- `js/page-modules/daily-readings-tool.js`：05:00 点检快照的共用解析和 Daily Readings 界面。
+- `js/page-modules/daily-trends-tool.js`：Automatic 的数据导入、文件夹缓存、图表和每日数值表。样式位于 `css/tool-daily-trends.css`。
 - `js/csv-utils.js`：共用 CSV 解析逻辑。
 - `css/tool-*.css`：各工具样式。
 - `tests/error-analyzer.test.mjs`：Error Analyzer 回归测试。
 - `tests/no-scanning.test.mjs`：No Scanning 回归测试。
+- `tests/daily-readings.test.mjs`、`tests/home-site-path.test.mjs`：点检解析、Automatic 扫描与绘图，以及首页现场路径回归测试。
 - `tools/replay-error-analyzer.mjs`：用真实日志回放 Error Analyzer。
 - `tools/build-offline-zip.ps1`：重建离线压缩包。
 

@@ -1,6 +1,7 @@
 /* global findParentIdByChildId, initErrorAnalyzerToolPage, initPatientCounterToolPage */
 /* global initDailyReadingsToolPage, initNoScanningToolPage, initTcShiftToolPage, initTicMonitorToolPage, initTicSweepToolPage */
 /* global menuData, renderMainContent, renderMenu, renderSideContent */
+/* global initDailyTrendsToolPage */
 
 const state = {
   currentPageId: "home",
@@ -133,6 +134,7 @@ function initServiceClock() {
 }
 
 function initPageModule(pageId) {
+  initDailyTrendsToolPage(pageId);
   if (pageId === "tool-error-analyzer") {
     initErrorAnalyzerToolPage();
     if (typeof window.activateErrorAnalyzerToolPage === "function") {
