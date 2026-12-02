@@ -394,7 +394,7 @@ const pageContent = {
     hero: {
       tag: "",
       title: "Automatic",
-      desc: "查看每日 05:00 点检数据和趋势图。"
+      desc: "在「文件夹模式」下选择本机专门存放 TC Logs 的文件夹，或切换到「Service Log 模式」导入一份 Service Log CSV，即可查看每日 05:00 点检数据和各项参数的趋势。"
     },
     sections: [{ title: "工具区", type: "custom", customId: "dailyTrendsToolRoot" }],
     side: []
